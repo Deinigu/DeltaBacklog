@@ -1117,6 +1117,7 @@ button.up-open { cursor: pointer; border-radius: 8px; }
 .dl-tag.near { border-color: var(--accent); color: var(--accent); }
 .dl-tag.alert { background: #b45309; color: #fff; }
 .dl-tag.new { border-color: var(--text); color: var(--text); }
+.dl-tag.inlib { margin: 0; }
 .dl-sub { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dl-cut { grid-area: cut; justify-self: end; }
 .dl-pct { display: inline-block; background: #4c6b22; color: #beee11; font-weight: 700; font-size: 13px; line-height: 20px; padding: 0 6px; border-radius: 3px; }

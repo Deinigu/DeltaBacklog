@@ -275,15 +275,15 @@ func TestLibraryGamesHideTheirWishlistTwin(t *testing.T) {
 	if got := wishRowsOf(t, d); len(got) != 5 {
 		t.Fatalf("before: %d", len(got))
 	}
-	// The owner adds games from the wishlist: one by Steam link, one by title only (Owned, so Deals never matches it),
+	// The owner adds games from the wishlist that the library list follows: one found by Steam link, one by title only,
 	// one that Deals matched by ITAD id.
-	addGame(t, d, 1, "Whatever", "finished", "https://store.steampowered.com/app/10/Hollow_Knight/")
-	addGame(t, d, 2, "Hades", "finished", "")
+	addGame(t, d, 1, "Whatever", "backlog", "https://store.steampowered.com/app/10/Hollow_Knight/")
+	addGame(t, d, 2, "Hades", "up_next", "")
 	addGame(t, d, 3, "Another Name", "backlog", "")
 	d.Exec(`INSERT INTO deal_match(game_id, itad_id, source) VALUES (3, 'w20', 'user')`)
 	got := wishRowsOf(t, d)
 	if len(got) != 2 || got[30].AppID == 0 || got[50].AppID == 0 {
-		t.Fatalf("only the games not in the library stay: %+v", got)
+		t.Fatalf("only the games the library list does not follow stay: %+v", got)
 	}
 	// A hidden twin is not listed in Hidden either, and nothing is refreshed or alerted for it.
 	SetWishHidden(d, 40, true)
@@ -296,7 +296,7 @@ func TestLibraryGamesHideTheirWishlistTwin(t *testing.T) {
 	}
 	for _, batch := range src.overview {
 		for _, id := range batch {
-			if id == "w10" || id == "w40" { // w20 is priced as the library game 3 itself
+			if id == "w40" { // w10 and w20 may be priced as library games
 				t.Errorf("prices asked for %s, a library game or hidden", id)
 			}
 		}
@@ -423,9 +423,9 @@ func TestWishlistAlertsRespectMuteHideAndLibrary(t *testing.T) {
 	}
 	SetWishMuted(d, 10, false)
 	SetWishHidden(d, 20, false)
-	addGame(t, d, 1, "Celeste", "finished", "")
+	addGame(t, d, 1, "Celeste", "backlog", "")
 	if res, err = CheckWith(ctx, d, src, wl, nil); err != nil || len(res.Alerts) != 1 || res.Alerts[0].AppID != 10 {
-		t.Fatalf("a game in the library alerts as the library game only (here: not at all, it is finished): %+v %v", res.Alerts, err)
+		t.Fatalf("a game the library list follows alerts as the library game only (here: not at all, it has no price there): %+v %v", res.Alerts, err)
 	}
 	// Without Telegram nothing waits for a bot set up later.
 	var pending int
@@ -504,7 +504,7 @@ func TestSameNameRemakeStaysOnTheWishlist(t *testing.T) {
 	addGame(t, d, 1, "Resident Evil 4", "finished", "https://store.steampowered.com/app/254700/Resident_Evil_4/") // the 2005 game, with its own link
 	addGame(t, d, 2, "Doom", "backlog", "")
 	d.Exec(`INSERT INTO deal_match(game_id, itad_id, source) VALUES (2, 'doom-1993', 'title')`) // matched to the old one
-	addGame(t, d, 3, "Prey", "finished", "")                                                    // nothing to tell them apart: the title decides
+	addGame(t, d, 3, "Prey", "backlog", "")                                                     // nothing to tell them apart: the title decides
 	got := wishRowsOf(t, d)
 	if len(got) != 2 || got[60].AppID == 0 || got[61].AppID == 0 {
 		t.Fatalf("remakes with a library namesake that has a link or a match stay: %+v", got)

@@ -46,6 +46,7 @@ test('tags: one tag when badge and alert say the same, New only with an alert', 
   assert.deepEqual(tagsOf('near', { kind: 'two_year' }, false).map((t) => t.text), ['Near low (within 10%)', 'Lowest in 2 years']);
   assert.deepEqual(tagsOf(null, { kind: 'two_year' }, false).map((t) => t.text), ['Lowest in 2 years']);
   assert.deepEqual(tagsOf(null, null, true), []);
+  assert.deepEqual(tagsOf('low', null, false, true).map((t) => [t.text, t.cls]), [['In library', 'inlib'], ['Historical low', 'low']]);
 });
 
 test('the muted line', () => {

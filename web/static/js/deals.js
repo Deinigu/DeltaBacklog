@@ -122,8 +122,9 @@ export function rowSorter(key, dir, titleOf) {
 }
 
 /** The small tags of a row, as [{text, cls}]: the price badge, the standing alert (not twice when both say "historical low"), New. */
-export function tagsOf(badge, alert, isNew) {
+export function tagsOf(badge, alert, isNew, inLibrary = false) {
   const tags = [];
+  if (inLibrary) tags.push({ text: 'In library', cls: 'inlib' }); // first, so a narrow row never cuts it off
   if (badge) tags.push({ text: BADGE_LABEL[badge], cls: badge === 'low' ? 'low' : 'near' });
   if (alert && !(badge === 'low' && alert.kind === 'historical')) tags.push({ text: ALERT_LABEL[alert.kind] || 'Price alert', cls: 'alert' });
   if (alert && isNew) tags.push({ text: 'New', cls: 'new' });
@@ -309,7 +310,7 @@ export function buildDeals(games, info, { filter = null, statuses = null, sort =
 
 /**
  * What the Wishlist section lists: the Steam wishlist games (info.wishlist.items; the server already left out hidden ones and
- * the ones that are in the library). Same filters, sorts and badges as the library rows. Returns {rows, unmatched, waiting}: rows
+ * the ones the library list follows; an item with `game_id` is a library game it does not follow). Same filters, sorts and badges as the library rows. Returns {rows, unmatched, waiting}: rows
  * have `item`, `p` (the price), `badge` and `alert`; unmatched are games ITAD does not know, waiting are games whose prices
  * have not been read yet. `alertsOnly` is the older spelling of the alerts filter.
  */

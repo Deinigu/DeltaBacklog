@@ -224,11 +224,11 @@ export function renderDeals(root) {
     return h('span.dl-img', { role: 'cell' }, url ? lazyImg(url) : h('span.ph', { style: `background:${gradientFor(title)}` }, initials(title)));
   }
 
-  /** One row. o: {title, image, p (the price or null), badge, alert, isNew, added, note, aria, actions: [{label, run | href}]}. */
+  /** One row. o: {title, image, p (the price or null), badge, alert, isNew, inLibrary, added, note, aria, actions: [{label, run | href}]}. */
   function dlRow(o) {
     const p = o.p;
     const onSale = p && p.price != null && p.cut > 0;
-    const tags = tagsOf(o.badge, o.alert, o.isNew);
+    const tags = tagsOf(o.badge, o.alert, o.isNew, o.inLibrary);
     const ends = p && p.price != null && p.expiry && formatDate(p.expiry) ? formatDate(p.expiry) : '';
     const alt = p ? altLine(p) : '';
     const sub = p ? lowLine(p) + (ends ? ` · Ends ${ends}` : '') : o.note;
@@ -268,8 +268,9 @@ export function renderDeals(root) {
     return dlRow({ title: game.title, image: libImage(game), p: null, note, aria: `${game.title}, ${note}. Opens the actions`, actions: gameActions(game, null) });
   }
   function wishActions(item) {
+    const mine = item.game_id ? store.games.find((g) => g.id === item.game_id) : null;
     return [{ label: 'Steam page ↗', href: steamStoreURL(item.appid) },
-      { label: 'Add to library', run: () => openAdd({ query: item.title }) },
+      item.game_id ? (mine ? { label: 'Open game', run: () => openDrawer(mine) } : null) : { label: 'Add to library', run: () => openAdd({ query: item.title }) },
       item.alert ? { label: 'Mute price alerts', run: () => wishMute(item, true) }
         : item.muted ? { label: 'Turn price alerts on', run: () => wishMute(item, false) } : null,
       { label: 'Hide from Deals', run: () => setWishHidden(item, true) }].filter(Boolean);
@@ -277,11 +278,11 @@ export function renderDeals(root) {
   const wishImage = (item) => (item.image ? `covers/${item.image}` : null);
   function wishRow({ item, p, alert }, badge) {
     const isNew = alert && newIds.has(`w${item.appid}`);
-    return dlRow({ title: item.title, image: wishImage(item), p, badge, alert, isNew, added: item.added_at,
-      aria: ariaOf(item.title, 'wishlist', p, badge, alert, isNew), actions: wishActions(item) });
+    return dlRow({ title: item.title, image: wishImage(item), p, badge, alert, isNew, inLibrary: !!item.game_id, added: item.added_at,
+      aria: ariaOf(item.title, item.game_id ? 'wishlist, in your library' : 'wishlist', p, badge, alert, isNew), actions: wishActions(item) });
   }
   function wishPlainRow({ item }, note) {
-    return dlRow({ title: item.title, image: wishImage(item), p: null, note, added: item.added_at, aria: `${item.title}, ${note}. Opens the actions`, actions: wishActions(item) });
+    return dlRow({ title: item.title, image: wishImage(item), p: null, note, inLibrary: !!item.game_id, added: item.added_at, aria: `${item.title}, ${item.game_id ? 'in your library, ' : ''}${note}. Opens the actions`, actions: wishActions(item) });
   }
 
   // The list: a header row with sortable columns (desktop only) and the rows.
@@ -411,7 +412,7 @@ export function renderDeals(root) {
     const key = [infoOpen, wl, nStores, !!info.telegram].join('|');
     if (infoOpen && key !== infoKey) { // rebuilt only when it changes, so a focused button in it is not lost on a redraw
       infoKey = key;
-      const text = wl ? 'Your Steam wishlist, not part of your library. A game leaves this list when you add it to your library or take it off your wishlist (for example by buying it); it is read from Steam when you press Refresh prices.'
+      const text = wl ? 'Your Steam wishlist. A game in your library that the Library list here follows is shown there instead; one it does not follow (for example one you own on another store) stays, tagged In library. A game you take off your wishlist (for example by buying it on Steam) leaves; the wishlist is read when you press Refresh prices.'
         : 'The price right now (at your preferred store when you set some, else the best price) and the historical low of the games you don’t own and haven’t played yet, from IsThereAnyDeal. A game at its historical low or its lowest price in 2 years gets an alert.';
       infoPanel.replaceChildren(h('p.hint', {}, text),
         h('div.dl-panel-btns', {}, h('button.dl-tg', { type: 'button', onclick: openStores }, nStores ? `Preferred stores (${nStores})` : 'Preferred stores'),
