@@ -58,7 +58,7 @@ func (s *Server) dealsList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"configured": s.dealsConfigured(), "lib_images": libImages, "country": l.Country, "matches": l.Matches, "prices": l.Prices,
-		"watched": l.Watched, "hidden": l.Hidden, "alerts": l.Alerts, "muted": l.Muted, "unseen": unseen, "wishlist": wish,
+		"watched": l.Watched, "wished": l.Wished, "hidden": l.Hidden, "alerts": l.Alerts, "muted": l.Muted, "unseen": unseen, "wishlist": wish,
 		"stores": deals.LoadStorePrefs(s.DB), "telegram": s.Notify != nil, "refresh": s.dealsJob.status()})
 }
 

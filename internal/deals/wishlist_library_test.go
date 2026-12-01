@@ -282,3 +282,45 @@ func count(t *testing.T, d *sql.DB, q string) (n int) {
 	}
 	return n
 }
+
+// With STEAM_ID removed, an alert last sent from the wishlist side is not sent again by the library game, a mute stays,
+// and alerts turned on in the library stay on.
+func TestRemovingTheWishlistDoesNotRepeatAlerts(t *testing.T) {
+	d, src := alertDB(t) // game 1, "g1" in ITAD
+	exec(t, d, `INSERT OR REPLACE INTO game_link(game_id, kind, url) VALUES (1, 'steam', 'https://store.steampowered.com/app/10/X/')`)
+	src.byApp = map[int64]Game{10: {ID: "g1", Title: "Hollow Knight"}}
+	setPrice(src, "g1", cur(500, 1500, 66), 500)
+	ctx := context.Background()
+	if res, err := CheckWith(ctx, d, src, nil, nil); err != nil || len(res.Alerts) != 1 {
+		t.Fatalf("library alert: %+v %v", res.Alerts, err)
+	}
+	exec(t, d, `UPDATE deal_alert SET last_alert_at = ?`, time.Now().Add(-time.Hour).UTC().Format(timeFmt))
+	setPrice(src, "g1", cur(400, 1500, 73), 400)
+	wl := &fakeWish{entries: entries(10)}
+	if res, err := CheckWith(ctx, d, src, wl, nil); err != nil || len(res.Alerts) != 1 || res.Alerts[0].AppID != 10 {
+		t.Fatalf("wishlist alert at the lower price: %+v %v", res.Alerts, err)
+	}
+	if res, err := CheckWith(ctx, d, src, nil, nil); err != nil || len(res.Alerts) != 0 {
+		t.Fatalf("told twice: %+v %v", res.Alerts, err)
+	}
+
+	if err := SetWishMuted(d, 10, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Evaluate(d, time.Now(), time.Now(), false); err != nil {
+		t.Fatal(err)
+	}
+	muted := `SELECT muted FROM deal_alert WHERE game_id = 1`
+	if count(t, d, muted) != 1 {
+		t.Fatal("the wishlist mute did not follow")
+	}
+	if err := SetMuted(d, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Evaluate(d, time.Now(), time.Now(), false); err != nil {
+		t.Fatal(err)
+	}
+	if count(t, d, muted) != 0 {
+		t.Fatal("turned on in the library, muted again")
+	}
+}

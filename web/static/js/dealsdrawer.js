@@ -4,7 +4,7 @@
 import { h, toast, NO_AUTOCORRECT, newTab, toastError, brand } from './util.js';
 import { store, dealsList, dealsSearch, dealsSetMatch, dealsMute, dealsUnmute } from './api.js';
 import { formatDate } from './format.js';
-import { alertOf, isMuted, ALERT_LABEL, badgeOf, BADGE_LABEL, formatMoney, isWatched, matchOf, priceOf, priceLine, safeLink } from './deals.js';
+import { alertOf, isMuted, isWished, ALERT_LABEL, badgeOf, BADGE_LABEL, formatMoney, isWatched, matchOf, priceOf, priceLine, safeLink } from './deals.js';
 
 export function dealsSection(game) {
   const box = h('div.deal-drawer', { hidden: true });
@@ -14,6 +14,16 @@ export function dealsSection(game) {
   function draw() {
     const p = priceOf(info, game.id), m = matchOf(info, game.id);
     const matched = m && m.itad_id;
+    const fixButtons = () => [h('button.btn', { type: 'button', onclick: openFix }, matched ? 'Wrong game?' : 'Pick the game'),
+      m && m.source === 'user' ? h('button.btn', { type: 'button', onclick: () => save({ reset: true }, 'Back to automatic matching.') }, 'Match automatically') : null];
+    const show = (parts) => { box.replaceChildren(...parts.filter(Boolean)); box.hidden = false; };
+    // On the Steam wishlist: Deals shows it there, but a wrong match (which may be why) is still fixed here.
+    if (isWished(info, game.id)) {
+      const [fix, auto] = fixButtons();
+      show([h('h3', {}, 'Price'), h('p.hint', {}, 'On your Steam wishlist: its price is under Deals › Wishlist.'),
+        h('div.deal-actions', {}, fix, auto), h('div.deal-fix', { hidden: true })]);
+      return;
+    }
     const badge = badgeOf(p);
     const alert = alertOf(info, game.id), muted = isMuted(info, game.id);
     const link = p && p.price != null ? safeLink(p.url) : null;
@@ -30,14 +40,14 @@ export function dealsSection(game) {
       parts.push(h('p.hint', {}, matched ? 'Not read yet. Press Refresh prices on the Deals page.'
         : m ? (m.source === 'user' ? 'You said IsThereAnyDeal has no such game.' : 'No exact match on IsThereAnyDeal.') : 'Not checked yet. Press Refresh prices on the Deals page.'));
     }
+    const [fix, auto] = fixButtons();
     const actions = h('div.deal-actions', {},
       link ? h('a.btn', { href: link, target: '_blank', rel: 'noopener noreferrer' }, newTab('View deal')) : null,
-      h('button.btn', { type: 'button', onclick: openFix }, matched ? 'Wrong game?' : 'Pick the game'),
+      fix,
       matched ? h('button.btn', { type: 'button', 'aria-pressed': String(!muted), onclick: toggleMute }, muted ? 'Price alerts: off' : 'Price alerts: on') : null,
-      m && m.source === 'user' ? h('button.btn', { type: 'button', onclick: () => save({ reset: true }, 'Back to automatic matching.') }, 'Match automatically') : null);
+      auto);
     parts.push(actions, h('div.deal-fix', { hidden: true }));
-    box.replaceChildren(...parts.filter(Boolean));
-    box.hidden = false;
+    show(parts);
   }
 
   async function toggleMute() {
@@ -94,7 +104,7 @@ export function dealsSection(game) {
 
   dealsList().then((resp) => {
     info = resp;
-    if (!box.isConnected || !isWatched(game, resp) || (!resp.configured && !priceOf(info, game.id) && !matchOf(info, game.id))) return; // nothing cached and no way to read it
+    if (!box.isConnected || !(isWatched(game, resp) || isWished(resp, game.id)) || (!resp.configured && !priceOf(info, game.id) && !matchOf(info, game.id))) return; // nothing cached and no way to read it
     draw();
   }).catch(() => { /* offline or an old server: no row */ });
   return box;

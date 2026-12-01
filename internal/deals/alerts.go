@@ -131,10 +131,12 @@ func expired(expiry string, now time.Time) bool {
 // at or after fetchedSince count (a refresh that stopped halfway leaves older prices, whose sale may be over), and never
 // a deal whose end time has passed.
 func Evaluate(d *sql.DB, now, fetchedSince time.Time, withWishlist bool) ([]Alert, error) {
+	carry := carryAllToLibrary // no wishlist set up (any more): what is stored of it goes back to the library games
 	if withWishlist {
-		if err := carryToWishlist(d); err != nil {
-			return nil, err
-		}
+		carry = carryToWishlist
+	}
+	if err := carry(d); err != nil {
+		return nil, err
 	}
 	only, err := notWished(d, withWishlist)
 	if err != nil {
@@ -237,7 +239,8 @@ func loadMuted(d *sql.DB, watched string) ([]int64, error) {
 	return gameIDs(d, watched+` AND EXISTS (SELECT 1 FROM deal_alert a WHERE a.game_id = g.id AND a.muted = 1)`)
 }
 
-// SetMuted turns the alerts of one game off (or on again).
+// SetMuted turns the alerts of one game off (or on again). Turning them on also unmutes the stored wishlist games it is,
+// whose mute would otherwise be copied back when no wishlist is set up (see carryToLibrary).
 func SetMuted(d *sql.DB, gameID int64, mute bool) error {
 	var n int
 	if err := d.QueryRow(`SELECT count(*) FROM game WHERE id = ?`, gameID).Scan(&n); err != nil {
@@ -250,8 +253,22 @@ func SetMuted(d *sql.DB, gameID int64, mute bool) error {
 	if mute {
 		v = 1
 	}
-	_, err := d.Exec(`INSERT INTO deal_alert(game_id, muted) VALUES (?, ?) ON CONFLICT(game_id) DO UPDATE SET muted = excluded.muted`, gameID, v)
-	return err
+	if _, err := d.Exec(`INSERT INTO deal_alert(game_id, muted) VALUES (?, ?) ON CONFLICT(game_id) DO UPDATE SET muted = excluded.muted`, gameID, v); err != nil {
+		return err
+	}
+	if mute {
+		return nil
+	}
+	twins, err := wishTwins(d)
+	if err != nil {
+		return err
+	}
+	for _, appid := range twins[gameID] {
+		if _, err := d.Exec(`UPDATE wish_item SET muted = 0 WHERE appid = ?`, appid); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // MarkSeen records that the owner has opened Deals: the alerts stop counting as new.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildWishlist, buildDeals, tagsOf, lowLine, SORT_KEYS, COLUMNS } from '../static/js/deals.js';
+import { buildWishlist, buildDeals, isWished, tagsOf, lowLine, SORT_KEYS, COLUMNS } from '../static/js/deals.js';
 
 const P = (o) => ({ currency: 'EUR', shop: 'Steam', price: 1000, regular: 2000, cut: 50, low_price: 800, low_shop: 'GOG', expiry: null, ...o });
 const item = (appid, title, p, o = {}) => ({ appid, title, matched: true, itad_id: 'x' + appid, price: p, alert: null, added_at: null, ...o });
@@ -69,4 +69,11 @@ test('September is "Sep" like every other short month', async () => {
   assert.equal(noSept('Septimus, 4 Sept'), 'Septimus, 4 Sep');
   const { formatRelease } = await import('../static/js/upcoming.js');
   assert.ok(!/Sept\b/.test(formatRelease(Date.UTC(2026, 8, 4) / 1000, 0)));
+});
+
+test('a wished game is told apart', () => {
+  assert.equal(isWished({ wished: [4] }, 4), true);
+  assert.equal(isWished({ wished: [4] }, 5), false);
+  assert.equal(isWished({}, 4), false);
+  assert.equal(isWished(null, 4), false);
 });

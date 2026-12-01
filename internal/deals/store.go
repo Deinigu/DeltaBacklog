@@ -119,6 +119,7 @@ type List struct {
 	Prices  []Price
 	Watched []int64     // the games Deals shows: eligible and not hidden
 	Hidden  []int64     // eligible games the owner hid
+	Wished  []int64     // games Deals would show that are left out because they are on the wishlist
 	Alerts  []AlertInfo // standing price alerts (see Evaluate), newest first
 	Muted   []int64     // watched games whose alerts the owner turned off
 	Wish    Wishlist    // the Steam wishlist section (see wishlist.go)
@@ -145,12 +146,15 @@ func Load(d *sql.DB, withWishlist bool) (*List, error) {
 	if l.Watched, err = gameIDs(d, watched); err != nil {
 		return nil, err
 	}
+	if l.Wished, err = gameIDs(d, watchedSQL+" AND NOT ("+only+")"); err != nil {
+		return nil, err
+	}
 	if l.Hidden, err = gameIDs(d, eligibleSQL+` AND EXISTS (SELECT 1 FROM deal_hidden h WHERE h.game_id = g.id) AND `+only); err != nil {
 		return nil, err
 	}
 	rows, err := d.Query(`SELECT m.game_id, coalesce(m.itad_id, ''), m.itad_title, m.itad_slug, m.source
 		FROM deal_match m JOIN game g ON g.id = m.game_id
-		WHERE ` + watched + ` ORDER BY m.game_id`)
+		WHERE ` + watchedSQL + ` ORDER BY m.game_id`) // the wished games too: a wrong match must stay fixable
 	if err != nil {
 		return nil, err
 	}

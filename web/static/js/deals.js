@@ -341,6 +341,9 @@ export const steamStoreURL = (appid) => `https://store.steampowered.com/app/${en
 /** The ids of the games Deals shows (the server's rule, hidden ones left out); empty until the server has answered. */
 export const scopeOf = (info) => new Set(info?.watched || []);
 
+/** Whether Deals leaves the game out only because it is on the Steam wishlist (the server's `wished`). */
+export const isWished = (info, gameId) => !!info?.wished?.includes(gameId);
+
 /** The hidden games (the owner hid them and they still qualify), by title. */
 export function hiddenGames(games, info) {
   const hid = new Set(info?.hidden || []);

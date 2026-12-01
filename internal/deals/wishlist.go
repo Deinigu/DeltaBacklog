@@ -155,6 +155,40 @@ func carryToWishlist(d *sql.DB) error {
 	return nil
 }
 
+// carryToLibrary hands the mute and the last alert of a wishlist game back to a library game it is, for when that one is
+// shown on its own again (it left the wishlist, or the wishlist is no longer set up). Only a later alert is copied, so it
+// can run again. Not pending: what Telegram has not had yet is dropped.
+func carryToLibrary(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, gameID, appid int64) error {
+	if _, err := db.Exec(`INSERT INTO deal_alert(game_id, muted) SELECT ?, 1 FROM wish_item WHERE appid = ? AND muted = 1
+		ON CONFLICT(game_id) DO UPDATE SET muted = 1`, gameID, appid); err != nil {
+		return err
+	}
+	_, err := db.Exec(`INSERT INTO deal_alert(game_id, last_alert_price, last_alert_kind, last_alert_at, seen)
+		SELECT ?, last_alert_price, last_alert_kind, last_alert_at, seen FROM wish_item WHERE appid = ? AND last_alert_at IS NOT NULL
+		ON CONFLICT(game_id) DO UPDATE SET last_alert_price = excluded.last_alert_price, last_alert_kind = excluded.last_alert_kind,
+		last_alert_at = excluded.last_alert_at, seen = excluded.seen, pending = 0
+		WHERE excluded.last_alert_at > coalesce(deal_alert.last_alert_at, '')`, gameID, appid)
+	return err
+}
+
+// carryAllToLibrary is carryToLibrary for every stored wishlist game that is in the library.
+func carryAllToLibrary(d *sql.DB) error {
+	twins, err := wishTwins(d)
+	if err != nil {
+		return err
+	}
+	for gameID, apps := range twins {
+		for _, appid := range apps {
+			if err := carryToLibrary(d, gameID, appid); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // wishRow is a wish_item with its cached price.
 type wishRow struct {
 	appid    int64
@@ -396,16 +430,7 @@ func syncWishlist(d *sql.DB, entries []WishEntry) (removed int, err error) {
 			if keep[appid] {
 				continue
 			}
-			if _, err := tx.Exec(`INSERT INTO deal_alert(game_id, muted) SELECT ?, 1 FROM wish_item WHERE appid = ? AND muted = 1
-				ON CONFLICT(game_id) DO UPDATE SET muted = 1`, gameID, appid); err != nil {
-				return 0, err
-			}
-			// Not pending: what Telegram has not had yet is dropped with the wishlist game.
-			if _, err := tx.Exec(`INSERT INTO deal_alert(game_id, last_alert_price, last_alert_kind, last_alert_at, seen)
-				SELECT ?, last_alert_price, last_alert_kind, last_alert_at, seen FROM wish_item WHERE appid = ? AND last_alert_at IS NOT NULL
-				ON CONFLICT(game_id) DO UPDATE SET last_alert_price = excluded.last_alert_price, last_alert_kind = excluded.last_alert_kind,
-				last_alert_at = excluded.last_alert_at, seen = excluded.seen, pending = 0
-				WHERE excluded.last_alert_at > coalesce(deal_alert.last_alert_at, '')`, gameID, appid); err != nil {
+			if err := carryToLibrary(tx, gameID, appid); err != nil {
 				return 0, err
 			}
 		}
