@@ -124,28 +124,33 @@ type List struct {
 	Wish    Wishlist    // the Steam wishlist section (see wishlist.go)
 }
 
-// Load reads the cache (never ITAD).
-func Load(d *sql.DB) (*List, error) {
+// Load reads the cache (never ITAD). withWishlist: a Steam wishlist is set up, so its games leave the library part.
+func Load(d *sql.DB, withWishlist bool) (*List, error) {
 	l := &List{Country: Country(d), Matches: []Match{}, Prices: []Price{}, Watched: []int64{}, Hidden: []int64{}}
 	var err error
-	if l.Alerts, err = loadAlerts(d); err != nil {
+	only, err := notWished(d, withWishlist)
+	if err != nil {
 		return nil, err
 	}
-	if l.Muted, err = loadMuted(d); err != nil {
+	watched := watchedSQL + " AND " + only
+	if l.Alerts, err = loadAlerts(d, watched); err != nil {
+		return nil, err
+	}
+	if l.Muted, err = loadMuted(d, watched); err != nil {
 		return nil, err
 	}
 	if l.Wish, err = loadWishlist(d); err != nil {
 		return nil, err
 	}
-	if l.Watched, err = gameIDs(d, watchedSQL); err != nil {
+	if l.Watched, err = gameIDs(d, watched); err != nil {
 		return nil, err
 	}
-	if l.Hidden, err = gameIDs(d, eligibleSQL+` AND EXISTS (SELECT 1 FROM deal_hidden h WHERE h.game_id = g.id)`); err != nil {
+	if l.Hidden, err = gameIDs(d, eligibleSQL+` AND EXISTS (SELECT 1 FROM deal_hidden h WHERE h.game_id = g.id) AND `+only); err != nil {
 		return nil, err
 	}
 	rows, err := d.Query(`SELECT m.game_id, coalesce(m.itad_id, ''), m.itad_title, m.itad_slug, m.source
 		FROM deal_match m JOIN game g ON g.id = m.game_id
-		WHERE ` + watchedSQL + ` ORDER BY m.game_id`)
+		WHERE ` + watched + ` ORDER BY m.game_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +168,7 @@ func Load(d *sql.DB) (*List, error) {
 	rows, err = d.Query(`SELECT p.game_id, p.currency, p.cur_shop, p.cur_price, p.cur_regular, p.cur_cut, p.cur_url, p.cur_expiry,
 		p.low_price, p.low_shop, p.low_at, p.low2y_price, p.alt_shop, p.alt_price, p.alt_url, p.fetched_at
 		FROM deal_price p JOIN game g ON g.id = p.game_id
-		WHERE ` + watchedSQL + ` ORDER BY p.game_id`)
+		WHERE ` + watched + ` ORDER BY p.game_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -299,10 +304,14 @@ type libGame struct {
 }
 
 // watchedGames lists the games that get prices, with their Steam app id.
-func watchedGames(d *sql.DB) ([]libGame, error) {
+func watchedGames(d *sql.DB, withWishlist bool) ([]libGame, error) {
+	only, err := notWished(d, withWishlist)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := d.Query(`SELECT g.id, g.title, coalesce(l.url, ''), coalesce(g.cover_file, '') = '' FROM game g
 		LEFT JOIN game_link l ON l.game_id = g.id AND l.kind = 'steam'
-		WHERE ` + watchedSQL + ` ORDER BY g.id`)
+		WHERE ` + watchedSQL + ` AND ` + only + ` ORDER BY g.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +379,7 @@ func Refresh(ctx context.Context, d *sql.DB, src Source, opt Options) (Report, e
 	if src == nil || !src.Configured() {
 		return rep, ErrNotConfigured
 	}
-	games, err := watchedGames(d)
+	games, err := watchedGames(d, opt.Wishlist != nil)
 	if err != nil {
 		return rep, err
 	}

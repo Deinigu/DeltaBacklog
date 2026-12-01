@@ -2,80 +2,139 @@ package deals
 
 import (
 	"context"
+	"database/sql"
+	"slices"
 	"testing"
+	"time"
 )
 
-// Only the games the library list follows (eligibleSQL, hidden or not) leave the Wishlist section; a library game it does
-// not follow stays on it and says which game it is.
-func TestWishlistKeepsGamesTheLibraryListDoesNotFollow(t *testing.T) {
+func exec(t *testing.T, d interface {
+	Exec(string, ...any) (sql.Result, error)
+}, q string, args ...any) {
+	t.Helper()
+	if _, err := d.Exec(q, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Every game on the Steam wishlist is in its section, whatever the library says about it, and none of them is in the
+// library part. A game that leaves the wishlist is a library game again.
+func TestWishlistWinsOverTheLibrary(t *testing.T) {
 	steam := func(app string) string { return "https://store.steampowered.com/app/" + app + "/X/" }
 	d := newDB(t)
 	src := wishSource()
-	wl := &fakeWish{entries: entries(10, 20, 30, 40, 50)}
-	if _, err := Refresh(context.Background(), d, src, Options{Wishlist: wl}); err != nil {
-		t.Fatal(err)
-	}
-	addGame(t, d, 1, "Owned Elsewhere", "up_next", steam("10"))
-	for _, q := range []string{
-		`INSERT OR IGNORE INTO ownership(name) VALUES ('Owned')`,
-		`UPDATE game SET ownership_id = (SELECT id FROM ownership WHERE name = 'Owned') WHERE id = 1`,
-	} {
-		if _, err := d.Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	addGame(t, d, 2, "Followed", "backlog", steam("20"))
-	addGame(t, d, 3, "Followed But Hidden", "backlog", steam("30"))
-	if err := SetHidden(d, 3, true); err != nil {
-		t.Fatal(err)
-	}
-	addGame(t, d, 4, "Finished", "finished", steam("40"))
-	addGame(t, d, 5, "Played", "backlog", steam("50"))
-	if _, err := d.Exec(`INSERT INTO play(game_id, year) VALUES (5, 2024)`); err != nil {
-		t.Fatal(err)
-	}
-	got := wishRowsOf(t, d)
-	if len(got) != 3 || got[10].GameID != 1 || got[40].GameID != 4 || got[50].GameID != 5 {
-		t.Fatalf("owned, finished and played stay; followed and hidden do not: %+v", got)
-	}
-	active, err := activeWish(d)
-	if err != nil || len(active) != 3 {
-		t.Fatalf("priced and alerted: %+v %v", active, err)
-	}
-}
-
-// Two library games behind one wishlist game: one the library list follows is enough to leave it out.
-func TestWishlistTwinFollowedWinsOverAnotherCopy(t *testing.T) {
-	d := newDB(t)
-	if _, err := Refresh(context.Background(), d, wishSource(), Options{Wishlist: &fakeWish{entries: entries(10)}}); err != nil {
-		t.Fatal(err)
-	}
-	link := "https://store.steampowered.com/app/10/X/"
-	addGame(t, d, 1, "First Copy", "finished", link)
-	addGame(t, d, 2, "Second Copy", "backlog", link)
-	if got := wishRowsOf(t, d); len(got) != 0 {
-		t.Fatalf("%+v", got)
-	}
-}
-
-// The title still identifies a game with no Steam link and no ITAD match, and one not followed is tagged, not dropped.
-func TestWishlistTitleMatchAndAlertForUnfollowedGame(t *testing.T) {
-	d := newDB(t)
-	src := wishSource()
-	src.prices["w20"] = Overview{Current: cur(500, 2000, 75), Low: &Low{Shop: "GOG", Price: eur(500)}}
-	wl := &fakeWish{entries: entries(20)}
+	wl := &fakeWish{entries: entries(10, 20, 30, 40)}
 	ctx := context.Background()
 	if _, err := Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil {
 		t.Fatal(err)
 	}
-	title := wishRowsOf(t, d)[20].Title
-	addGame(t, d, 7, title, "finished", "")
+	addGame(t, d, 1, "Owned On GOG", "up_next", steam("10"))
+	exec(t, d, `INSERT OR IGNORE INTO ownership(name) VALUES ('Owned')`)
+	exec(t, d, `UPDATE game SET ownership_id = (SELECT id FROM ownership WHERE name = 'Owned') WHERE id = 1`)
+	addGame(t, d, 2, "Not Owned", "backlog", steam("20"))
+	addGame(t, d, 3, "Hidden In The Library", "backlog", steam("30"))
+	if err := SetHidden(d, 3, true); err != nil {
+		t.Fatal(err)
+	}
+	addGame(t, d, 4, "Finished", "finished", steam("40"))
+	addGame(t, d, 5, "Not Wished", "backlog", "")
+
+	got := wishRowsOf(t, d)
+	if len(got) != 4 || got[10].GameID != 1 || got[20].GameID != 2 || got[30].GameID != 3 || got[40].GameID != 4 {
+		t.Fatalf("all four on the wishlist, tagged: %+v", got)
+	}
+	l, err := Load(d, true)
+	if err != nil || len(l.Wish.Items) != 4 || len(l.Wish.Hidden) != 0 {
+		t.Fatalf("hiding the library game does not hide the wishlist game: %+v %v", l.Wish, err)
+	}
+	if !slices.Equal(l.Watched, []int64{5}) || len(l.Hidden) != 0 {
+		t.Fatalf("library part: watched %v hidden %v", l.Watched, l.Hidden)
+	}
+	if games, err := watchedGames(d, true); err != nil || len(games) != 1 {
+		t.Fatalf("priced as library games: %+v %v", games, err)
+	}
+	// Without a wishlist set up nothing is left out.
+	if l, _ = Load(d, false); !slices.Equal(l.Watched, []int64{2, 5}) || !slices.Equal(l.Hidden, []int64{3}) {
+		t.Fatalf("no STEAM_ID: watched %v hidden %v", l.Watched, l.Hidden)
+	}
+
+	wl.entries = entries(10)
+	if _, err := Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ = Load(d, true); !slices.Equal(l.Watched, []int64{2, 5}) || !slices.Equal(l.Hidden, []int64{3}) {
+		t.Fatalf("back in the library part: watched %v hidden %v", l.Watched, l.Hidden)
+	}
+}
+
+// An alert sent for a library game is not sent again when the game becomes a wishlist game, nor the other way round.
+func TestAlertIsNotRepeatedWhenAGameChangesSides(t *testing.T) {
+	d, src := alertDB(t) // game 1, "g1" in ITAD
+	setPrice(src, "g1", cur(500, 1500, 66), 500)
+	src.byApp = map[int64]Game{10: {ID: "g1", Title: "Hollow Knight"}}
+	ctx := context.Background()
+	sk := &sink{}
+	if res, err := CheckWith(ctx, d, src, nil, sk); err != nil || len(res.Alerts) != 1 || res.Alerts[0].GameID != 1 {
+		t.Fatalf("library alert: %+v %v", res.Alerts, err)
+	}
+	wl := &fakeWish{entries: entries(10, 20)}
+	for range 2 {
+		res, err := CheckWith(ctx, d, src, wl, sk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range res.Alerts {
+			if a.AppID == 10 || a.GameID == 1 {
+				t.Fatalf("told twice: %+v", a)
+			}
+		}
+	}
+	if got := wishRowsOf(t, d)[10]; got.GameID != 1 || got.Alert == nil || got.Alert.Price != 500 {
+		t.Fatalf("the alert stands on the wishlist row: %+v", got)
+	}
+	// Back to the library, with the wishlist's own later alert.
+	exec(t, d, `UPDATE wish_item SET last_alert_price = 400, last_alert_at = ? WHERE appid = 10`, time.Now().UTC().Add(time.Second).Format(timeFmt))
+	setPrice(src, "g1", cur(400, 1500, 73), 400)
+	wl.entries = entries(20)
+	res, err := CheckWith(ctx, d, src, wl, sk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This run still priced the game as a wishlist game's twin; the next one prices it as a library game.
+	res2, err := CheckWith(ctx, d, src, wl, sk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range append(res.Alerts, res2.Alerts...) {
+		if a.GameID == 1 {
+			t.Fatalf("told twice: %+v", a)
+		}
+	}
+}
+
+// An alert still waiting for Telegram moves with the game and is sent once; a newly wished game alerts by title match.
+func TestPendingAlertMovesToTheWishlist(t *testing.T) {
+	d := newDB(t)
+	src := wishSource()
+	wl := &fakeWish{entries: entries(20)}
+	src.prices["w20"] = Overview{Current: cur(500, 2000, 75), Low: &Low{Shop: "GOG", Price: eur(500)}}
+	ctx := context.Background()
+	if _, err := Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil {
+		t.Fatal(err)
+	}
+	addGame(t, d, 7, wishRowsOf(t, d)[20].Title, "finished", "")
 	if got := wishRowsOf(t, d); got[20].GameID != 7 {
 		t.Fatalf("title match: %+v", got)
 	}
+	exec(t, d, `INSERT INTO deal_alert(game_id, last_alert_price, last_alert_kind, last_alert_at, seen, pending) VALUES (7, 500, 'historical', ?, 0, 1)`,
+		time.Now().UTC().Format(timeFmt))
 	sk := &sink{}
-	res, err := CheckWith(ctx, d, src, wl, sk)
-	if err != nil || len(res.Alerts) != 1 || res.Alerts[0].AppID != 20 || len(sk.sent) != 1 {
-		t.Fatalf("alert: %+v %v %v", res.Alerts, err, sk.sent)
+	for range 2 {
+		if _, err := CheckWith(ctx, d, src, wl, sk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(sk.sent) != 1 {
+		t.Fatalf("sent once, from the wishlist side: %v", sk.sent)
 	}
 }

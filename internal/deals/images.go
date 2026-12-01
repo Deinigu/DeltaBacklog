@@ -227,8 +227,8 @@ func syncLibImages(ctx context.Context, wl WishlistSource, games []libGame) {
 
 // LibraryImages maps the Deals games that have no cover of their own to the cached Steam picture of their Steam link
 // (a file under /covers/, such as "steam/1868140.jpg"). dir is the cache folder.
-func LibraryImages(d *sql.DB, dir string) (map[int64]string, error) {
-	games, err := watchedGames(d)
+func LibraryImages(d *sql.DB, dir string, withWishlist bool) (map[int64]string, error) {
+	games, err := watchedGames(d, withWishlist)
 	if err != nil {
 		return nil, err
 	}

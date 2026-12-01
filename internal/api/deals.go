@@ -31,7 +31,7 @@ func (s *Server) dealsError(w http.ResponseWriter, err error) {
 
 // dealsList answers the cached matches and prices (never ITAD).
 func (s *Server) dealsList(w http.ResponseWriter, r *http.Request) {
-	l, err := deals.Load(s.DB)
+	l, err := deals.Load(s.DB, s.Wishlist != nil)
 	if err != nil {
 		fail(w, err)
 		return
@@ -52,7 +52,7 @@ func (s *Server) dealsList(w http.ResponseWriter, r *http.Request) {
 		s.fillWishImages(l.Wish.Hidden)
 		wish = l.Wish
 	}
-	libImages, err := deals.LibraryImages(s.DB, deals.ImageSubdir(s.CoverDir))
+	libImages, err := deals.LibraryImages(s.DB, deals.ImageSubdir(s.CoverDir), s.Wishlist != nil)
 	if err != nil {
 		fail(w, err)
 		return

@@ -131,7 +131,7 @@ func TestNewSteamValidatesTheID(t *testing.T) {
 
 func wishRowsOf(t *testing.T, d *sql.DB) map[int64]WishItem {
 	t.Helper()
-	l, err := Load(d)
+	l, err := Load(d, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestRefreshReadsTheWishlist(t *testing.T) {
 	if un := items[30]; un.Title != "Steam app 30" || un.ITADID != "" || un.Price != nil || !un.Matched {
 		t.Errorf("unmatched: %+v", un)
 	}
-	l, _ := Load(d)
+	l, _ := Load(d, true)
 	if l.Wish.Status != "" || l.Wish.SyncedAt == "" || len(l.Watched) != 0 || len(l.Prices) != 0 {
 		t.Errorf("status %q synced %q, library sections must stay empty: %+v", l.Wish.Status, l.Wish.SyncedAt, l)
 	}
@@ -235,7 +235,7 @@ func TestPrivateOrEmptyWishlistKeepsWhatIsStored(t *testing.T) {
 	if err != nil || rep.WishNote == "" || !strings.Contains(rep.String(), "not public") {
 		t.Fatalf("%+v %v", rep, err)
 	}
-	if l, _ := Load(d); len(l.Wish.Items) != 2 || !strings.Contains(l.Wish.Status, "not public") {
+	if l, _ := Load(d, true); len(l.Wish.Items) != 2 || !strings.Contains(l.Wish.Status, "not public") {
 		t.Errorf("a private read must not empty the section: %+v", l.Wish)
 	}
 	// A Steam outage is a note too, not a failed run, and a good read clears it.
@@ -247,7 +247,7 @@ func TestPrivateOrEmptyWishlistKeepsWhatIsStored(t *testing.T) {
 	if _, err := Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil {
 		t.Fatal(err)
 	}
-	if l, _ := Load(d); l.Wish.Status != "" {
+	if l, _ := Load(d, true); l.Wish.Status != "" {
 		t.Errorf("status after a good read: %q", l.Wish.Status)
 	}
 	// The library part still ran: a Steam problem does not stop it.
@@ -257,49 +257,6 @@ func TestPrivateOrEmptyWishlistKeepsWhatIsStored(t *testing.T) {
 	wl.err = ErrWishlistEmpty
 	if rep, err = Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil || rep.Priced != 1 {
 		t.Fatalf("%+v %v", rep, err)
-	}
-}
-
-func TestLibraryGamesHideTheirWishlistTwin(t *testing.T) {
-	d := newDB(t)
-	src := wishSource()
-	src.byApp[40] = Game{ID: "w40", Title: "Hades"}
-	src.byApp[50] = Game{ID: "w50", Title: "Outer Wilds"}
-	src.prices["w40"] = Overview{Current: cur(900, 2000, 55)}
-	src.prices["w50"] = Overview{Current: cur(900, 2000, 55)}
-	wl := &fakeWish{entries: entries(10, 20, 30, 40, 50)}
-	ctx := context.Background()
-	if _, err := Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil {
-		t.Fatal(err)
-	}
-	if got := wishRowsOf(t, d); len(got) != 5 {
-		t.Fatalf("before: %d", len(got))
-	}
-	// The owner adds games from the wishlist that the library list follows: one found by Steam link, one by title only,
-	// one that Deals matched by ITAD id.
-	addGame(t, d, 1, "Whatever", "backlog", "https://store.steampowered.com/app/10/Hollow_Knight/")
-	addGame(t, d, 2, "Hades", "up_next", "")
-	addGame(t, d, 3, "Another Name", "backlog", "")
-	d.Exec(`INSERT INTO deal_match(game_id, itad_id, source) VALUES (3, 'w20', 'user')`)
-	got := wishRowsOf(t, d)
-	if len(got) != 2 || got[30].AppID == 0 || got[50].AppID == 0 {
-		t.Fatalf("only the games the library list does not follow stay: %+v", got)
-	}
-	// A hidden twin is not listed in Hidden either, and nothing is refreshed or alerted for it.
-	SetWishHidden(d, 40, true)
-	if l, _ := Load(d); len(l.Wish.Hidden) != 0 {
-		t.Errorf("hidden: %+v", l.Wish.Hidden)
-	}
-	src.fakeSource.overview = nil
-	if _, err := Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil {
-		t.Fatal(err)
-	}
-	for _, batch := range src.overview {
-		for _, id := range batch {
-			if id == "w40" { // w10 and w20 may be priced as library games
-				t.Errorf("prices asked for %s, a library game or hidden", id)
-			}
-		}
 	}
 }
 
@@ -320,7 +277,7 @@ func TestWishlistHideMuteAndGuards(t *testing.T) {
 	if err := SetWishHidden(d, 20, true); err != nil {
 		t.Fatal(err)
 	}
-	l, _ := Load(d)
+	l, _ := Load(d, true)
 	if len(l.Wish.Items) != 1 || len(l.Wish.Hidden) != 1 || l.Wish.Hidden[0].AppID != 20 {
 		t.Fatalf("hide: %+v", l.Wish)
 	}
@@ -349,7 +306,7 @@ func TestWishlistHideMuteAndGuards(t *testing.T) {
 	if err := SetCountry(d, "FR"); err != nil {
 		t.Fatal(err)
 	}
-	if l, _ = Load(d); l.Wish.Items[0].Price != nil || l.Wish.Items[1].Price != nil {
+	if l, _ = Load(d, true); l.Wish.Items[0].Price != nil || l.Wish.Items[1].Price != nil {
 		t.Errorf("a new country drops the cached prices: %+v", l.Wish.Items)
 	}
 }
@@ -370,7 +327,7 @@ func TestWishlistAlerts(t *testing.T) {
 	if len(sk.sent) != 1 || !strings.Contains(sk.sent[0], "Hollow Knight") || !strings.Contains(sk.sent[0], "Historical low") || !strings.Contains(sk.sent[0], "Wishlist") || !strings.Contains(sk.sent[0], "https://shop.example/x") {
 		t.Errorf("message: %q", sk.sent)
 	}
-	l, _ := Load(d)
+	l, _ := Load(d, true)
 	if l.Wish.Unseen != 1 || l.Wish.Items[0].Alert == nil || l.Wish.Items[0].Alert.Kind != KindHistorical || l.Wish.Items[0].Alert.Seen || l.Wish.Items[1].Alert != nil {
 		t.Fatalf("standing alert: %+v", l.Wish.Items)
 	}
@@ -386,7 +343,7 @@ func TestWishlistAlerts(t *testing.T) {
 	if err := MarkSeen(d); err != nil {
 		t.Fatal(err)
 	}
-	if l, _ = Load(d); l.Wish.Unseen != 0 || !l.Wish.Items[0].Alert.Seen {
+	if l, _ = Load(d, true); l.Wish.Unseen != 0 || !l.Wish.Items[0].Alert.Seen {
 		t.Errorf("seen: %+v", l.Wish)
 	}
 	// The two-year low, read from the history, alerts a game that is not at its all-time low.
@@ -423,9 +380,9 @@ func TestWishlistAlertsRespectMuteHideAndLibrary(t *testing.T) {
 	}
 	SetWishMuted(d, 10, false)
 	SetWishHidden(d, 20, false)
-	addGame(t, d, 1, "Celeste", "backlog", "")
-	if res, err = CheckWith(ctx, d, src, wl, nil); err != nil || len(res.Alerts) != 1 || res.Alerts[0].AppID != 10 {
-		t.Fatalf("a game the library list follows alerts as the library game only (here: not at all, it has no price there): %+v %v", res.Alerts, err)
+	addGame(t, d, 1, "Celeste", "finished", "")
+	if res, err = CheckWith(ctx, d, src, wl, nil); err != nil || len(res.Alerts) != 2 {
+		t.Fatalf("shown and alerted as wishlist games, in the library or not: %+v %v", res.Alerts, err)
 	}
 	// Without Telegram nothing waits for a bot set up later.
 	var pending int
@@ -487,7 +444,7 @@ func TestWishlistAndLibraryAlertsShareMessages(t *testing.T) {
 }
 
 // A remake with the same name as a library game is a different game: the library game's Steam link or ITAD match
-// tells them apart, so the title alone does not hide it.
+// tells them apart, so the title alone does not make them one.
 func TestSameNameRemakeStaysOnTheWishlist(t *testing.T) {
 	d := newDB(t)
 	src := wishSource()
@@ -506,8 +463,8 @@ func TestSameNameRemakeStaysOnTheWishlist(t *testing.T) {
 	d.Exec(`INSERT INTO deal_match(game_id, itad_id, source) VALUES (2, 'doom-1993', 'title')`) // matched to the old one
 	addGame(t, d, 3, "Prey", "backlog", "")                                                     // nothing to tell them apart: the title decides
 	got := wishRowsOf(t, d)
-	if len(got) != 2 || got[60].AppID == 0 || got[61].AppID == 0 {
-		t.Fatalf("remakes with a library namesake that has a link or a match stay: %+v", got)
+	if len(got) != 3 || got[60].GameID != 0 || got[61].GameID != 0 || got[62].GameID != 3 {
+		t.Fatalf("only the namesake with nothing else to tell it apart is the library game: %+v", got)
 	}
 }
 
@@ -658,7 +615,7 @@ func TestRateLimitOnTheFirstLookupKeepsTheWishlist(t *testing.T) {
 	if err != nil || rep.Stopped == "" || rep.WishPriced != 0 || rep.WishUnmatched != 0 {
 		t.Fatalf("%+v %v", rep, err)
 	}
-	if l, _ := Load(d); len(l.Wish.Items) != 30 || l.Wish.Items[0].Title != "Game 1000" {
+	if l, _ := Load(d, true); len(l.Wish.Items) != 30 || l.Wish.Items[0].Title != "Game 1000" {
 		t.Errorf("the games are stored and named even when matching was refused: %d", len(l.Wish.Items))
 	}
 }

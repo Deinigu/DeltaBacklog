@@ -5,102 +5,150 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
 // The Steam wishlist section of Deals. Its games are not library games (no `game` row, no status, no flag): they live in
 // wish_item / wish_price (migration 021), are shown beside the library's deals and take the same price row, alerts and Hide.
-// A wishlist game whose library twin is covered by the library part of Deals is shown only as that library game (see libKeys).
+// A wishlist game that is also in the library is shown here, not as the library game (see libKeys).
 
 // ErrUnknownWish: no such game on the wishlist.
 var ErrUnknownWish = errors.New("unknown wishlist game")
 
+// The Steam wishlist wins: every game on it is shown in its section, and a library game that matches one is left out of the
+// library part while it is on the wishlist, so nothing is shown, priced or alerted twice.
+
 // libKeys is what identifies a library game to a wishlist game: its Steam app id (from the Steam link), its ITAD id (from
 // the Deals match) or, for a game that has neither, its title (normalised).
 type libKeys struct {
-	apps   map[int64]libTwin
-	itad   map[string]libTwin
-	titles map[string]libTwin
-}
-
-// libTwin is a library game behind a key. covered: the library part of Deals follows it (eligibleSQL, hidden or not).
-type libTwin struct {
-	id      int64
-	covered bool
-}
-
-// addTwin keeps, per key, a covered game if there is one, else the first one added (the lowest id).
-func addTwin[K comparable](m map[K]libTwin, key K, t libTwin) {
-	if old, ok := m[key]; !ok || (t.covered && !old.covered) {
-		m[key] = t
-	}
+	apps   map[int64][]int64 // library game ids, lowest first
+	itad   map[string][]int64
+	titles map[string][]int64
 }
 
 func loadLibKeys(d *sql.DB) (libKeys, error) {
-	k := libKeys{apps: map[int64]libTwin{}, itad: map[string]libTwin{}, titles: map[string]libTwin{}}
-	each := func(query string, add func(value string, t libTwin)) error {
+	k := libKeys{apps: map[int64][]int64{}, itad: map[string][]int64{}, titles: map[string][]int64{}}
+	each := func(query string, add func(id int64, value string)) error {
 		rows, err := d.Query(query)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var t libTwin
+			var id int64
 			var value string
-			if err := rows.Scan(&t.id, &value, &t.covered); err != nil {
+			if err := rows.Scan(&id, &value); err != nil {
 				return err
 			}
-			add(value, t)
+			add(id, value)
 		}
 		return rows.Err()
 	}
 	// The title only identifies a library game that has nothing better: a game with a Steam link or an ITAD match is told
 	// apart by those, so a remake that shares its name with a game in the library (Resident Evil 4) is not taken for it.
-	if err := each(`SELECT g.id, g.title, `+eligibleSQL+` FROM game g
+	if err := each(`SELECT g.id, g.title FROM game g
 		WHERE NOT EXISTS (SELECT 1 FROM game_link l WHERE l.game_id = g.id AND l.kind = 'steam')
 		AND NOT EXISTS (SELECT 1 FROM deal_match m WHERE m.game_id = g.id AND m.itad_id IS NOT NULL)
-		ORDER BY g.id`, func(title string, t libTwin) {
+		ORDER BY g.id`, func(id int64, title string) {
 		if key := normTitle(title); key != "" {
-			addTwin(k.titles, key, t)
+			k.titles[key] = append(k.titles[key], id)
 		}
 	}); err != nil {
 		return k, err
 	}
-	if err := each(`SELECT g.id, l.url, `+eligibleSQL+` FROM game_link l JOIN game g ON g.id = l.game_id
-		WHERE l.kind = 'steam' ORDER BY g.id`, func(url string, t libTwin) {
+	if err := each(`SELECT game_id, url FROM game_link WHERE kind = 'steam' ORDER BY game_id`, func(id int64, url string) {
 		if m := steamApp.FindStringSubmatch(url); m != nil {
-			if id, err := strconv.ParseInt(m[1], 10, 64); err == nil {
-				addTwin(k.apps, id, t)
+			if app, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+				k.apps[app] = append(k.apps[app], id)
 			}
 		}
 	}); err != nil {
 		return k, err
 	}
-	err := each(`SELECT g.id, m.itad_id, `+eligibleSQL+` FROM deal_match m JOIN game g ON g.id = m.game_id
-		WHERE m.itad_id IS NOT NULL ORDER BY g.id`, func(itad string, t libTwin) { addTwin(k.itad, itad, t) })
+	err := each(`SELECT game_id, itad_id FROM deal_match WHERE itad_id IS NOT NULL ORDER BY game_id`, func(id int64, itad string) {
+		k.itad[itad] = append(k.itad[itad], id)
+	})
 	return k, err
 }
 
-// find says which library game a wishlist game is (0: none) and whether the library part of Deals covers it: any covered
-// game among the matches counts, and then the wishlist game is left out of the Wishlist section.
-func (k libKeys) find(r wishRow) (gameID int64, covered bool) {
-	see := func(t libTwin, ok bool) {
-		if ok && (gameID == 0 || (t.covered && !covered)) {
-			gameID, covered = t.id, t.covered
-		}
-	}
-	t, ok := k.apps[r.appid]
-	see(t, ok)
+// find lists the library games a wishlist game is: those found by Steam link first, then by ITAD id, then by title.
+func (k libKeys) find(r wishRow) []int64 {
+	out := append([]int64{}, k.apps[r.appid]...)
 	if r.itadID != "" {
-		t, ok = k.itad[r.itadID]
-		see(t, ok)
+		out = append(out, k.itad[r.itadID]...)
 	}
 	if r.titled {
-		t, ok = k.titles[normTitle(r.title)]
-		see(t, ok)
+		out = append(out, k.titles[normTitle(r.title)]...)
 	}
-	return gameID, covered
+	return out
+}
+
+// wishTwins maps each library game that is on the stored wishlist (hidden wishlist games count) to its Steam app ids.
+func wishTwins(d *sql.DB) (map[int64][]int64, error) {
+	rows, err := loadWishRows(d)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	keys, err := loadLibKeys(d)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int64][]int64{}
+	for _, r := range rows {
+		for _, id := range keys.find(r) {
+			if !slices.Contains(out[id], r.appid) {
+				out[id] = append(out[id], r.appid)
+			}
+		}
+	}
+	return out, nil
+}
+
+// notWished is the condition on a `game g` row that leaves the wishlist's games out of the library part. Without a
+// wishlist set up (STEAM_ID removed) nothing is left out: what is still stored is not shown anywhere.
+func notWished(d *sql.DB, withWishlist bool) (string, error) {
+	if !withWishlist {
+		return "1", nil
+	}
+	twins, err := wishTwins(d)
+	if err != nil {
+		return "", err
+	}
+	ids := make([]string, 0, len(twins))
+	for id := range twins {
+		ids = append(ids, strconv.FormatInt(id, 10))
+	}
+	return "g.id NOT IN (" + strings.Join(ids, ", ") + ")", nil
+}
+
+// carryToWishlist hands the last alert of a library game that is now a wishlist game over to the wishlist game, unless
+// that one announced something later: the same deal is not told twice, and one still waiting for Telegram is sent once,
+// from the wishlist side.
+func carryToWishlist(d *sql.DB) error {
+	twins, err := wishTwins(d)
+	if err != nil {
+		return err
+	}
+	for gameID, apps := range twins {
+		for _, appid := range apps {
+			res, err := d.Exec(`UPDATE wish_item SET (last_alert_price, last_alert_kind, last_alert_at, seen, pending) =
+				(SELECT last_alert_price, last_alert_kind, last_alert_at, seen, pending FROM deal_alert WHERE game_id = ?1)
+				WHERE appid = ?2 AND EXISTS (SELECT 1 FROM deal_alert a WHERE a.game_id = ?1 AND a.last_alert_at IS NOT NULL
+				AND a.last_alert_at > coalesce(wish_item.last_alert_at, ''))`, gameID, appid)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				if _, err := d.Exec(`UPDATE deal_alert SET pending = 0 WHERE game_id = ?`, gameID); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // wishRow is a wish_item with its cached price.
@@ -152,19 +200,15 @@ func loadWishRows(d *sql.DB) ([]wishRow, error) {
 	return out, rows.Err()
 }
 
-// activeWish lists the wishlist games Deals works on: not hidden and not covered by the library part (see libKeys).
+// activeWish lists the wishlist games Deals works on: the ones not hidden.
 func activeWish(d *sql.DB) ([]wishRow, error) {
 	all, err := loadWishRows(d)
 	if err != nil {
 		return nil, err
 	}
-	keys, err := loadLibKeys(d)
-	if err != nil {
-		return nil, err
-	}
 	out := all[:0]
 	for _, r := range all {
-		if _, covered := keys.find(r); !r.hidden && !covered {
+		if !r.hidden {
 			out = append(out, r)
 		}
 	}
@@ -191,7 +235,7 @@ type WishItem struct {
 	Alert   *WishAlert `json:"alert"`
 	Muted   bool       `json:"muted"`
 	Image   string     `json:"image"`             // file under /covers/ ("steam/123.jpg"), "" until downloaded (the API fills it; see ImageName)
-	GameID  int64      `json:"game_id,omitempty"` // the library game it matches (one the library part does not follow)
+	GameID  int64      `json:"game_id,omitempty"` // the library game it matches, if any
 }
 
 // Wishlist is the section: the games shown, the hidden ones, and what the last read said.
@@ -214,11 +258,10 @@ func loadWishlist(d *sql.DB) (Wishlist, error) {
 		return w, err
 	}
 	for _, r := range rows {
-		gameID, covered := keys.find(r)
-		if covered {
-			continue
+		it := WishItem{AppID: r.appid, ITADID: r.itadID, Matched: r.matched != "", Title: r.title, Slug: r.slug, AddedAt: r.addedAt, Price: r.price, Muted: r.muted}
+		if ids := keys.find(r); len(ids) > 0 {
+			it.GameID = ids[0]
 		}
-		it := WishItem{GameID: gameID, AppID: r.appid, ITADID: r.itadID, Matched: r.matched != "", Title: r.title, Slug: r.slug, AddedAt: r.addedAt, Price: r.price, Muted: r.muted}
 		if r.hidden {
 			w.Hidden = append(w.Hidden, it)
 			continue
@@ -289,6 +332,10 @@ func b2i(b bool) int {
 // are deleted with their prices and alerts. It is only called with a non-empty list, so a private or failing read never
 // empties the section.
 func syncWishlist(d *sql.DB, entries []WishEntry) (removed int, err error) {
+	twins, err := wishTwins(d) // before anything is deleted: a game that leaves hands its alert back to the library
+	if err != nil {
+		return 0, err
+	}
 	tx, err := d.Begin()
 	if err != nil {
 		return 0, err
@@ -324,6 +371,21 @@ func syncWishlist(d *sql.DB, entries []WishEntry) (removed int, err error) {
 	}
 	if err := rows.Close(); err != nil {
 		return 0, err
+	}
+	for gameID, apps := range twins {
+		for _, appid := range apps {
+			if keep[appid] {
+				continue
+			}
+			// Not pending: what Telegram has not had yet is dropped with the wishlist game.
+			if _, err := tx.Exec(`INSERT INTO deal_alert(game_id, last_alert_price, last_alert_kind, last_alert_at, seen)
+				SELECT ?, last_alert_price, last_alert_kind, last_alert_at, seen FROM wish_item WHERE appid = ? AND last_alert_at IS NOT NULL
+				ON CONFLICT(game_id) DO UPDATE SET last_alert_price = excluded.last_alert_price, last_alert_kind = excluded.last_alert_kind,
+				last_alert_at = excluded.last_alert_at, seen = excluded.seen, pending = 0
+				WHERE excluded.last_alert_at > coalesce(deal_alert.last_alert_at, '')`, gameID, appid); err != nil {
+				return 0, err
+			}
+		}
 	}
 	for _, id := range gone {
 		if _, err := tx.Exec(`DELETE FROM wish_item WHERE appid = ?`, id); err != nil {
@@ -436,13 +498,10 @@ func refreshWishlist(ctx context.Context, d *sql.DB, src Source, opt Options, re
 	}
 	// Whatever ended the matching (a rate limit, a timeout, an error of the lookup), what is matched is still priced below
 	// and the problem is reported at the end.
-	// What was matched may now be a game the library part follows (same ITAD id): look again before reading prices.
-	before := len(active)
+	// Look again: the prices are read for the ITAD ids just stored.
 	if active, err = activeWish(d); err != nil {
 		return rep, err
 	}
-	total -= before - len(active) // games that turned out to be followed as library games are not priced here
-	rep.WishGames = len(active)
 	byID := map[string][]int64{}
 	var ids []string
 	for _, r := range active {
@@ -555,7 +614,7 @@ func pruneImages(wl WishlistSource, d *sql.DB, entries []WishEntry) {
 	for _, e := range entries {
 		keep = append(keep, e.AppID)
 	}
-	if games, err := watchedGames(d); err == nil {
+	if games, err := watchedGames(d, false); err == nil { // also the ones on the wishlist: they may leave it
 		for _, g := range games {
 			if g.appID > 0 {
 				keep = append(keep, g.appID)

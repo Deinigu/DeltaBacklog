@@ -309,8 +309,8 @@ export function buildDeals(games, info, { filter = null, statuses = null, sort =
 }
 
 /**
- * What the Wishlist section lists: the Steam wishlist games (info.wishlist.items; the server already left out hidden ones and
- * the ones the library list follows; an item with `game_id` is a library game it does not follow). Same filters, sorts and badges as the library rows. Returns {rows, unmatched, waiting}: rows
+ * What the Wishlist section lists: the Steam wishlist games (info.wishlist.items; the server already left out hidden ones;
+ * an item with `game_id` is also a library game, which the library list then leaves out). Same filters, sorts and badges as the library rows. Returns {rows, unmatched, waiting}: rows
  * have `item`, `p` (the price), `badge` and `alert`; unmatched are games ITAD does not know, waiting are games whose prices
  * have not been read yet. `alertsOnly` is the older spelling of the alerts filter.
  */

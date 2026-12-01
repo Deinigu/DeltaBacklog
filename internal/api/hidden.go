@@ -42,7 +42,7 @@ func (s *Server) hiddenList(w http.ResponseWriter, r *http.Request) {
 
 // hiddenDeals lists the games hidden from Deals that Deals' own Hidden list shows (still unowned and unplayed).
 func hiddenDeals(d *sql.DB) ([]hiddenDeal, error) {
-	l, err := deals.Load(d)
+	l, err := deals.Load(d, false) // everything hidden, also what is on the wishlist for now
 	if err != nil {
 		return nil, err
 	}

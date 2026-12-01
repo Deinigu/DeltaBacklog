@@ -131,11 +131,20 @@ func expired(expiry string, now time.Time) bool {
 // at or after fetchedSince count (a refresh that stopped halfway leaves older prices, whose sale may be over), and never
 // a deal whose end time has passed.
 func Evaluate(d *sql.DB, now, fetchedSince time.Time, withWishlist bool) ([]Alert, error) {
+	if withWishlist {
+		if err := carryToWishlist(d); err != nil {
+			return nil, err
+		}
+	}
+	only, err := notWished(d, withWishlist)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := d.Query(`SELECT p.game_id, g.title, p.currency, coalesce(p.cur_shop, ''), p.cur_price, p.cur_cut, coalesce(p.cur_url, ''),
 		p.low_price, p.low2y_price, coalesce(a.muted, 0), a.last_alert_price, coalesce(a.last_alert_at, ''), p.fetched_at, coalesce(p.cur_expiry, ''),
 			coalesce(p.cur_regular, 0), coalesce(p.low_at, ''), coalesce(p.alt_shop, ''), coalesce(p.alt_price, 0)
 		FROM deal_price p JOIN game g ON g.id = p.game_id LEFT JOIN deal_alert a ON a.game_id = p.game_id
-		WHERE ` + watchedSQL + ` ORDER BY g.title_sort, g.id`)
+		WHERE ` + watchedSQL + ` AND ` + only + ` ORDER BY g.title_sort, g.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -202,11 +211,11 @@ type AlertInfo struct {
 }
 
 // loadAlerts lists the standing alerts of the watched games (not muted).
-func loadAlerts(d *sql.DB) ([]AlertInfo, error) {
+func loadAlerts(d *sql.DB, watched string) ([]AlertInfo, error) {
 	rows, err := d.Query(`SELECT a.game_id, a.last_alert_kind, a.last_alert_price, a.last_alert_at, a.seen
 		FROM deal_alert a JOIN deal_price p ON p.game_id = a.game_id JOIN game g ON g.id = a.game_id
 		WHERE a.muted = 0 AND a.last_alert_kind IS NOT NULL AND p.cur_price IS NOT NULL AND p.cur_price <= a.last_alert_price
-		AND ` + watchedSQL + ` ORDER BY a.last_alert_at DESC, a.game_id`)
+		AND ` + watched + ` ORDER BY a.last_alert_at DESC, a.game_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -224,8 +233,8 @@ func loadAlerts(d *sql.DB) ([]AlertInfo, error) {
 	return out, rows.Err()
 }
 
-func loadMuted(d *sql.DB) ([]int64, error) {
-	return gameIDs(d, watchedSQL+` AND EXISTS (SELECT 1 FROM deal_alert a WHERE a.game_id = g.id AND a.muted = 1)`)
+func loadMuted(d *sql.DB, watched string) ([]int64, error) {
+	return gameIDs(d, watched+` AND EXISTS (SELECT 1 FROM deal_alert a WHERE a.game_id = g.id AND a.muted = 1)`)
 }
 
 // SetMuted turns the alerts of one game off (or on again).
@@ -261,9 +270,13 @@ func MarkSeen(d *sql.DB) error {
 // the alert is "historical low" anyway) and whose two-year low was not read within a week. A rate limit ends the step.
 func fillTwoYearLows(ctx context.Context, d *sql.DB, hs HistorySource, now time.Time, withWishlist bool) error {
 	budget := HistoryBudget
+	only, err := notWished(d, withWishlist)
+	if err != nil {
+		return err
+	}
 	rows, err := d.Query(`SELECT p.game_id, m.itad_id, p.currency FROM deal_price p
 		JOIN deal_match m ON m.game_id = p.game_id JOIN game g ON g.id = p.game_id
-		WHERE `+watchedSQL+` AND m.itad_id IS NOT NULL AND p.cur_price IS NOT NULL AND p.cur_cut > 0
+		WHERE `+watchedSQL+` AND `+only+` AND m.itad_id IS NOT NULL AND p.cur_price IS NOT NULL AND p.cur_cut > 0
 		AND p.low_price IS NOT NULL AND p.cur_price > p.low_price
 		AND (p.low2y_checked_at IS NULL OR p.low2y_checked_at < ?) ORDER BY p.game_id`, now.Add(-historyTTL).UTC().Format(timeFmt))
 	if err != nil {
@@ -371,7 +384,7 @@ func deliver(ctx context.Context, d *sql.DB, notify Notifier, now time.Time, wit
 	if _, err := d.Exec(`UPDATE wish_item SET pending = 0 WHERE pending = 1 AND last_alert_at < ?`, now.Add(-pendingMax).UTC().Format(timeFmt)); err != nil {
 		return err
 	}
-	pend, err := pendingAlerts(d, now)
+	pend, err := pendingAlerts(d, now, withWishlist)
 	if err != nil {
 		return err
 	}
@@ -412,13 +425,17 @@ func deliver(ctx context.Context, d *sql.DB, notify Notifier, now time.Time, wit
 
 // pendingAlerts lists the alerts that still have to be sent to Telegram and still stand: watched, not muted, the price
 // is still at or below the announced one and its deal has not ended.
-func pendingAlerts(d *sql.DB, now time.Time) ([]Alert, error) {
+func pendingAlerts(d *sql.DB, now time.Time, withWishlist bool) ([]Alert, error) {
+	only, err := notWished(d, withWishlist)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := d.Query(`SELECT a.game_id, g.title, a.last_alert_kind, p.cur_price, p.currency, coalesce(p.cur_cut, 0), coalesce(p.cur_shop, ''),
 		coalesce(p.cur_url, ''), coalesce(p.cur_expiry, ''),
 			coalesce(p.cur_regular, 0), coalesce(p.low_price, 0), coalesce(p.low_at, ''), coalesce(p.alt_shop, ''), coalesce(p.alt_price, 0)
 		FROM deal_alert a JOIN deal_price p ON p.game_id = a.game_id JOIN game g ON g.id = a.game_id
 		WHERE a.pending = 1 AND a.muted = 0 AND a.last_alert_kind IS NOT NULL AND p.cur_price IS NOT NULL AND p.cur_price <= a.last_alert_price
-		AND ` + watchedSQL + ` ORDER BY g.title_sort, g.id`)
+		AND ` + watchedSQL + ` AND ` + only + ` ORDER BY g.title_sort, g.id`)
 	if err != nil {
 		return nil, err
 	}

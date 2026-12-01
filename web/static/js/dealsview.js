@@ -412,8 +412,8 @@ export function renderDeals(root) {
     const key = [infoOpen, wl, nStores, !!info.telegram].join('|');
     if (infoOpen && key !== infoKey) { // rebuilt only when it changes, so a focused button in it is not lost on a redraw
       infoKey = key;
-      const text = wl ? 'Your Steam wishlist. A game in your library that the Library list here follows is shown there instead; one it does not follow (for example one you own on another store) stays, tagged In library. A game you take off your wishlist (for example by buying it on Steam) leaves; the wishlist is read when you press Refresh prices.'
-        : 'The price right now (at your preferred store when you set some, else the best price) and the historical low of the games you don’t own and haven’t played yet, from IsThereAnyDeal. A game at its historical low or its lowest price in 2 years gets an alert.';
+      const text = wl ? 'Your Steam wishlist. Every game on it is listed here, also one in your library (for example owned on GOG), tagged In library. A game you take off your wishlist (for example by buying it on Steam) leaves; the wishlist is read when you press Refresh prices.'
+        : 'The price right now (at your preferred store when you set some, else the best price) and the historical low of the games you don’t own and haven’t played yet (those on your Steam wishlist are under Wishlist), from IsThereAnyDeal. A game at its historical low or its lowest price in 2 years gets an alert.';
       infoPanel.replaceChildren(h('p.hint', {}, text),
         h('div.dl-panel-btns', {}, h('button.dl-tg', { type: 'button', onclick: openStores }, nStores ? `Preferred stores (${nStores})` : 'Preferred stores'),
           info.telegram ? h('button.dl-tg', { type: 'button', onclick: (e) => telegramTest(e.currentTarget) }, 'Send test message') : null));

@@ -219,7 +219,7 @@ func TestRefreshMatchesAndPrices(t *testing.T) {
 	if rep.Games != 4 || rep.Matched != 1 || rep.Unmatched != 3 || rep.Priced != 1 {
 		t.Errorf("report %+v", rep)
 	}
-	l, _ := Load(d)
+	l, _ := Load(d, true)
 	if len(l.Prices) != 1 || l.Prices[0].GameID != 1 || *l.Prices[0].Price != 749 || *l.Prices[0].LowPrice != 599 || *l.Prices[0].Shop != "Steam" {
 		t.Errorf("prices %+v", l.Prices)
 	}
@@ -265,7 +265,7 @@ func TestOwnerChoiceWins(t *testing.T) {
 	if _, err := Refresh(context.Background(), d, src, Options{}); err != nil {
 		t.Fatal(err)
 	}
-	l, _ := Load(d)
+	l, _ := Load(d, true)
 	if len(l.Prices) != 1 || l.Prices[0].GameID != 1 {
 		t.Errorf("prices %+v", l.Prices)
 	}
@@ -277,12 +277,12 @@ func TestOwnerChoiceWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	Refresh(context.Background(), d, src, Options{})
-	l, _ = Load(d)
+	l, _ = Load(d, true)
 	if len(l.Matches) != 2 || l.Matches[1].Source != "title" || l.Matches[1].ITADID != "m" {
 		t.Errorf("matches %+v", l.Matches)
 	}
 	SetMatch(d, 1, Game{})
-	if l, _ = Load(d); len(l.Prices) != 1 || l.Prices[0].GameID != 2 {
+	if l, _ = Load(d, true); len(l.Prices) != 1 || l.Prices[0].GameID != 2 {
 		t.Errorf("old prices must go with the old match: %+v", l.Prices)
 	}
 }
@@ -295,7 +295,7 @@ func TestRefreshStopsOnRateLimit(t *testing.T) {
 	if err != nil || !strings.Contains(rep.Stopped, "rate limit") {
 		t.Fatalf("%+v %v", rep, err)
 	}
-	if l, _ := Load(d); len(l.Matches) != 1 { // the match found before the limit is kept
+	if l, _ := Load(d, true); len(l.Matches) != 1 { // the match found before the limit is kept
 		t.Errorf("matches %+v", l.Matches)
 	}
 	src.err = errors.New("boom")
@@ -346,7 +346,7 @@ func TestRefreshDoesNotOverwriteWhatTheOwnerDidMeanwhile(t *testing.T) {
 		if err != nil || rep.Priced != 0 {
 			t.Fatalf("%+v %v", rep, err)
 		}
-		l, _ := Load(d)
+		l, _ := Load(d, true)
 		if len(l.Prices) != 1 || *l.Prices[0].Price != 999 || l.Matches[0].ITADID != "picked" {
 			t.Errorf("the owner's pick and its price must stay: %+v %+v", l.Matches, l.Prices)
 		}
@@ -361,7 +361,7 @@ func TestRefreshDoesNotOverwriteWhatTheOwnerDidMeanwhile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		l, _ := Load(d)
+		l, _ := Load(d, true)
 		if l.Matches[0].ITADID != "picked" || rep.Priced != 1 || len(l.Prices) != 1 || *l.Prices[0].Price != 999 {
 			t.Errorf("%+v %+v %+v", rep, l.Matches, l.Prices)
 		}
@@ -457,14 +457,14 @@ func TestCountry(t *testing.T) {
 	if err := SetCountry(d, "ES"); err != nil {
 		t.Fatal(err)
 	}
-	if l, _ := Load(d); len(l.Prices) != 0 {
+	if l, _ := Load(d, true); len(l.Prices) != 0 {
 		// same country: nothing is dropped (the row was added after the default)
 		t.Log("kept")
 	}
 	if err := SetCountry(d, "US"); err != nil || Country(d) != "US" {
 		t.Fatal(err)
 	}
-	if l, _ := Load(d); len(l.Prices) != 0 {
+	if l, _ := Load(d, true); len(l.Prices) != 0 {
 		t.Errorf("prices of the old country must go: %+v", l.Prices)
 	}
 }

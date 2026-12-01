@@ -68,7 +68,7 @@ All notable changes to DeltaBacklog are documented here. The format follows [Kee
 
 ### Fixed
 
-- A game on your Steam wishlist that is in your library but not followed by Deals (for example one you own on another store) now shows in the Wishlist section, tagged In library.
+- Games on your Steam wishlist now always show in Deals' Wishlist section, even when they are in your library (for example owned on GOG), tagged In library; they are no longer listed twice.
 - Phone: tapping a page in the **More** sheet (Deals, Stats, Series, …) could leave you on the Library. Closing the sheet stepped history back while the page change was still happening, and some phone browsers applied the step back last. In-app links inside a sheet or drawer no longer step back (service worker v78).
 - Deals: tapping a game opens its actions again (View deal, Hide, …); a script error had stopped the menu from opening since preferred stores.
 - Deals on a PC: the table only shows *Ends* and *Added* from 1440px wide, so game names are no longer cut short at 1280px; September dates read "Sep", like the other months.
