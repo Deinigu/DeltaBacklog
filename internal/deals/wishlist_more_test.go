@@ -10,29 +10,6 @@ import (
 	"time"
 )
 
-// Games that turn out, once matched, to be library games are not "the rest": a run that finished says so.
-func TestReportDoesNotCountLibraryTwinsAsTheRest(t *testing.T) {
-	d := newDB(t)
-	src := &bulkSource{histSource: wishSource(), known: map[int64]string{}, failAt: -1}
-	addGame(t, d, 1, "Library Twin", "backlog", "")
-	d.Exec(`INSERT INTO deal_match(game_id, itad_id, source) VALUES (1, 'dup', 'user')`)
-	src.prices["dup"] = Overview{Current: cur(900, 2000, 55)}
-	var ids []int64
-	for i := int64(2000); i < 2005; i++ {
-		ids = append(ids, i)
-		src.known[i] = "bulk-" + strconv.FormatInt(i, 10)
-		src.prices[src.known[i]] = Overview{Current: cur(900, 2000, 55)}
-	}
-	src.known[2000] = "dup" // the same ITAD game as the library game
-	rep, err := Refresh(context.Background(), d, src, Options{Wishlist: &namedWish{fakeWish: &fakeWish{entries: entries(ids...)}}})
-	if err != nil || rep.Stopped != "" || rep.WishGames != 4 || rep.WishPriced != 4 {
-		t.Fatalf("%+v %v", rep, err)
-	}
-	if strings.Contains(rep.String(), "rest next run") || !strings.Contains(rep.String(), "Wishlist: 4 games priced.") {
-		t.Errorf("report: %s", rep)
-	}
-}
-
 // Any error of the matching step, not only a rate limit, still lets the matched games be priced; it is reported.
 func TestMatchingErrorStillPricesWhatIsMatched(t *testing.T) {
 	d := newDB(t)

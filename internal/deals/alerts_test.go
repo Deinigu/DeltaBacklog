@@ -105,7 +105,7 @@ func TestAlertRule(t *testing.T) {
 		!strings.Contains(sk.sent[0], "€5.00</b>") || !strings.Contains(sk.sent[0], "https://shop.example/x") {
 		t.Errorf("messages %q", sk.sent)
 	}
-	l, _ := Load(d)
+	l, _ := Load(d, true)
 	if len(l.Alerts) != 2 || l.Alerts[0].Seen {
 		t.Errorf("standing alerts %+v", l.Alerts)
 	}
@@ -173,7 +173,7 @@ func TestAlertMuted(t *testing.T) {
 	if err != nil || len(res.Alerts) != 0 || len(sk.sent) != 0 {
 		t.Fatalf("muted game alerted: %+v %v %q", res.Alerts, err, sk.sent)
 	}
-	if l, _ := Load(d); len(l.Muted) != 1 || l.Muted[0] != 1 {
+	if l, _ := Load(d, true); len(l.Muted) != 1 || l.Muted[0] != 1 {
 		t.Errorf("muted %v", l.Muted)
 	}
 	SetMuted(d, 1, false)
@@ -409,19 +409,19 @@ func TestSeenAndStandingAlerts(t *testing.T) {
 	d, src := alertDB(t)
 	setPrice(src, "g1", cur(500, 1500, 66), 500)
 	Check(context.Background(), d, src, nil)
-	if l, _ := Load(d); len(l.Alerts) != 1 || l.Alerts[0].Seen || l.Alerts[0].Kind != KindHistorical {
+	if l, _ := Load(d, true); len(l.Alerts) != 1 || l.Alerts[0].Seen || l.Alerts[0].Kind != KindHistorical {
 		t.Fatalf("%+v", l.Alerts)
 	}
 	if err := MarkSeen(d); err != nil {
 		t.Fatal(err)
 	}
-	if l, _ := Load(d); len(l.Alerts) != 1 || !l.Alerts[0].Seen {
+	if l, _ := Load(d, true); len(l.Alerts) != 1 || !l.Alerts[0].Seen {
 		t.Errorf("%+v", l.Alerts)
 	}
 	// When the deal is over (price back up), the alert is no longer standing.
 	setPrice(src, "g1", cur(1500, 1500, 0), 500)
 	Refresh(context.Background(), d, src, Options{})
-	if l, _ := Load(d); len(l.Alerts) != 0 {
+	if l, _ := Load(d, true); len(l.Alerts) != 0 {
 		t.Errorf("%+v", l.Alerts)
 	}
 }
@@ -624,7 +624,7 @@ func TestNotifierFailureIsRetried(t *testing.T) {
 		t.Fatalf("%+v %v %q", res, err, bad.sent)
 	}
 	// The app shows both alerts whatever Telegram did.
-	if l, _ := Load(d); len(l.Alerts) != 2 {
+	if l, _ := Load(d, true); len(l.Alerts) != 2 {
 		t.Errorf("%+v", l.Alerts)
 	}
 	// Next run: nothing is new, and only the undelivered alert is sent.

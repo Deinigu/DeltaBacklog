@@ -190,7 +190,7 @@ func TestRankedPriceIsStoredAndAlertsFollowIt(t *testing.T) {
 	if len(res.Alerts) != 1 || res.Alerts[0].Title != "Beta" || res.Alerts[0].Shop != "Steam" {
 		t.Fatalf("a low at a lower-ranked shop must not alert: %+v", res.Alerts)
 	}
-	l, _ := Load(d)
+	l, _ := Load(d, true)
 	var alpha *Price
 	for i := range l.Prices {
 		if l.Prices[i].GameID == 1 {

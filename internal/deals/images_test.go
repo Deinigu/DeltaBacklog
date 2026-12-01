@@ -314,7 +314,7 @@ func TestLibraryImages(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(dir, id+".jpg"), jpegBytes(10, 10), 0o644)
 	}
 	_ = c
-	got, err := LibraryImages(d, dir)
+	got, err := LibraryImages(d, dir, true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -122,8 +122,9 @@ export function rowSorter(key, dir, titleOf) {
 }
 
 /** The small tags of a row, as [{text, cls}]: the price badge, the standing alert (not twice when both say "historical low"), New. */
-export function tagsOf(badge, alert, isNew) {
+export function tagsOf(badge, alert, isNew, inLibrary = false) {
   const tags = [];
+  if (inLibrary) tags.push({ text: 'In library', cls: 'inlib' }); // first, so a narrow row never cuts it off
   if (badge) tags.push({ text: BADGE_LABEL[badge], cls: badge === 'low' ? 'low' : 'near' });
   if (alert && !(badge === 'low' && alert.kind === 'historical')) tags.push({ text: ALERT_LABEL[alert.kind] || 'Price alert', cls: 'alert' });
   if (alert && isNew) tags.push({ text: 'New', cls: 'new' });
@@ -308,8 +309,8 @@ export function buildDeals(games, info, { filter = null, statuses = null, sort =
 }
 
 /**
- * What the Wishlist section lists: the Steam wishlist games (info.wishlist.items; the server already left out hidden ones and
- * the ones that are in the library). Same filters, sorts and badges as the library rows. Returns {rows, unmatched, waiting}: rows
+ * What the Wishlist section lists: the Steam wishlist games (info.wishlist.items; the server already left out hidden ones;
+ * an item with `game_id` is also a library game, which the library list then leaves out). Same filters, sorts and badges as the library rows. Returns {rows, unmatched, waiting}: rows
  * have `item`, `p` (the price), `badge` and `alert`; unmatched are games ITAD does not know, waiting are games whose prices
  * have not been read yet. `alertsOnly` is the older spelling of the alerts filter.
  */
@@ -339,6 +340,9 @@ export const steamStoreURL = (appid) => `https://store.steampowered.com/app/${en
 
 /** The ids of the games Deals shows (the server's rule, hidden ones left out); empty until the server has answered. */
 export const scopeOf = (info) => new Set(info?.watched || []);
+
+/** Whether Deals leaves the game out only because it is on the Steam wishlist (the server's `wished`). */
+export const isWished = (info, gameId) => !!info?.wished?.includes(gameId);
 
 /** The hidden games (the owner hid them and they still qualify), by title. */
 export function hiddenGames(games, info) {

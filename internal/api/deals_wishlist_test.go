@@ -128,3 +128,43 @@ func TestDealsWishlist(t *testing.T) {
 		t.Errorf("private: %v", w)
 	}
 }
+
+// A library game that is on the wishlist is listed in "wished" with its match, so the match can still be fixed; fixing
+// it takes the game off the wishlist row.
+func TestDealsMatchOfAWishedGame(t *testing.T) {
+	_, d := dealsServer(t, wishFake{})
+	srv := httptest.NewServer((&Server{DB: d, CoverDir: t.TempDir(), Deals: wishFake{}, Wishlist: fakeWishlist{ids: []int64{10}}}).Handler())
+	t.Cleanup(srv.Close)
+	if code, _ := send(t, "POST", srv.URL+"/api/deals/refresh", nil); code != http.StatusAccepted {
+		t.Fatalf("refresh %d", code)
+	}
+	waitDealsIdle(t, srv.URL)
+
+	has := func(out map[string]any, key string) bool {
+		list, ok := out[key].([]any)
+		if !ok {
+			t.Fatalf("no %s in %v", key, out)
+		}
+		for _, v := range list {
+			if m, isMap := v.(map[string]any); isMap {
+				v = m["game_id"]
+			}
+			if v == 2.0 {
+				return true
+			}
+		}
+		return false
+	}
+	gameID := func(out map[string]any) any {
+		return out["wishlist"].(map[string]any)["items"].([]any)[0].(map[string]any)["game_id"]
+	}
+
+	code, out := send(t, "PUT", srv.URL+"/api/games/2/deal-match", map[string]any{"itad_id": "w10", "title": "Hollow Knight"})
+	if code != 200 || !has(out, "wished") || !has(out, "matches") || has(out, "watched") || has(out, "prices") || gameID(out) != 2.0 {
+		t.Fatalf("wished: %d %v", code, out)
+	}
+	code, out = send(t, "PUT", srv.URL+"/api/games/2/deal-match", map[string]any{"reset": true})
+	if code != 200 || has(out, "wished") || !has(out, "watched") || gameID(out) != nil {
+		t.Fatalf("after the reset: %d %v", code, out)
+	}
+}

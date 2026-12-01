@@ -25,7 +25,7 @@ func TestScopeOwnership(t *testing.T) {
 	}
 	// The name is matched without regard to case.
 	d.Exec(`UPDATE ownership SET name = 'NOPE' WHERE name = 'Nope'`)
-	l, err := Load(d)
+	l, err := Load(d, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestScopePlayedAndStatus(t *testing.T) {
 	addGame(t, d, 102, "Fresh", "up_next", "")
 	d.Exec(`INSERT INTO play(game_id, year) VALUES (100, 2020)`)
 	d.Exec(`INSERT INTO play(game_id, period) VALUES (101, 'childhood')`)
-	l, _ := Load(d)
+	l, _ := Load(d, true)
 	got := map[int64]bool{}
 	for _, g := range l.Watched {
 		got[g] = true
@@ -107,14 +107,14 @@ func TestHideAndRefresh(t *testing.T) {
 	if n != 0 {
 		t.Error("a hidden game must not be matched")
 	}
-	l, _ := Load(d)
+	l, _ := Load(d, true)
 	if !slices.Equal(l.Watched, []int64{1}) || !slices.Equal(l.Hidden, []int64{2}) {
 		t.Errorf("watched %v hidden %v", l.Watched, l.Hidden)
 	}
 	// Unhide: back. A hidden game that is not eligible is not listed as hidden.
 	SetHidden(d, 2, false)
 	SetHidden(d, 3, true)
-	l, _ = Load(d)
+	l, _ = Load(d, true)
 	if !slices.Equal(l.Watched, []int64{1, 2}) || len(l.Hidden) != 0 {
 		t.Errorf("after unhide: watched %v hidden %v", l.Watched, l.Hidden)
 	}
@@ -124,7 +124,7 @@ func TestHideAndRefresh(t *testing.T) {
 		t.Errorf("games %d", rep.Games)
 	}
 	SetHidden(d, 1, true)
-	l, _ = Load(d)
+	l, _ = Load(d, true)
 	for _, p := range l.Prices {
 		if p.GameID == 1 {
 			t.Error("a hidden game's price must not be listed")
