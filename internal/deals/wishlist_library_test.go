@@ -138,3 +138,68 @@ func TestPendingAlertMovesToTheWishlist(t *testing.T) {
 		t.Fatalf("sent once, from the wishlist side: %v", sk.sent)
 	}
 }
+
+// The app's Refresh (no Check, so no Evaluate) moves a standing library alert to the wishlist row, also for a twin that
+// is only recognised once the new entry is matched.
+func TestRefreshAloneKeepsTheStandingAlert(t *testing.T) {
+	for name, link := range map[string]string{
+		"by Steam link": "https://store.steampowered.com/app/10/Hollow_Knight/",
+		"by ITAD id":    "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, src := alertDB(t) // game 1, "g1" in ITAD
+			if link == "" {
+				exec(t, d, `DELETE FROM game_link WHERE game_id = 1`)
+			} else {
+				exec(t, d, `INSERT OR REPLACE INTO game_link(game_id, kind, url) VALUES (1, 'steam', ?)`, link)
+			}
+			setPrice(src, "g1", cur(500, 1500, 66), 500)
+			src.byApp = map[int64]Game{10: {ID: "g1", Title: "Another Spelling"}}
+			ctx := context.Background()
+			if res, err := Check(ctx, d, src, nil); err != nil || len(res.Alerts) != 1 {
+				t.Fatalf("library alert: %+v %v", res.Alerts, err)
+			}
+			wl := &fakeWish{entries: entries(10)}
+			if _, err := Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil {
+				t.Fatal(err)
+			}
+			l, err := Load(d, true)
+			if err != nil || len(l.Alerts) != 0 || len(l.Wish.Items) != 1 {
+				t.Fatalf("%+v %v", l, err)
+			}
+			it := l.Wish.Items[0]
+			if it.GameID != 1 || it.Alert == nil || it.Alert.Price != 500 || it.Alert.Seen || l.Wish.Unseen != 1 {
+				t.Fatalf("alert on the wishlist row: %+v %+v unseen %d", it, it.Alert, l.Wish.Unseen)
+			}
+		})
+	}
+}
+
+// When Steam sends nothing the stored list is still in use, and so is the move of the alerts.
+func TestFailedWishlistReadStillMovesTheAlert(t *testing.T) {
+	d := newDB(t)
+	src := wishSource()
+	wl := &fakeWish{entries: entries(10)}
+	ctx := context.Background()
+	if _, err := Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil {
+		t.Fatal(err)
+	}
+	addGame(t, d, 1, "Twin", "finished", "https://store.steampowered.com/app/10/X/")
+	exec(t, d, `INSERT INTO deal_alert(game_id, last_alert_price, last_alert_kind, last_alert_at, seen) VALUES (1, 500, 'historical', ?, 0)`,
+		time.Now().UTC().Format(timeFmt))
+	wl.err = ErrWishlistEmpty
+	if _, err := Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil {
+		t.Fatal(err)
+	}
+	if n := wishAlertPrice(t, d, 10); n != 500 {
+		t.Fatalf("moved: %d", n)
+	}
+}
+
+func wishAlertPrice(t *testing.T, d *sql.DB, appid int64) (price int64) {
+	t.Helper()
+	if err := d.QueryRow(`SELECT coalesce(last_alert_price, 0) FROM wish_item WHERE appid = ?`, appid).Scan(&price); err != nil {
+		t.Fatal(err)
+	}
+	return price
+}

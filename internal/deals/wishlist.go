@@ -450,9 +450,17 @@ func refreshWishlist(ctx context.Context, d *sql.DB, src Source, opt Options, re
 		if e := setSetting(d, "wish_status", rep.WishNote); e != nil {
 			return rep, e
 		}
+		if e := carryToWishlist(d); e != nil { // the stored list stays in use
+			return rep, e
+		}
 		return rep, nil
 	}
 	if _, err := syncWishlist(d, entries); err != nil {
+		return rep, err
+	}
+	// The library list leaves these games out from now on, so their standing alerts move over now: the app's Refresh
+	// never runs Evaluate.
+	if err := carryToWishlist(d); err != nil {
 		return rep, err
 	}
 	if err := setSetting(d, "wish_status", ""); err != nil {
@@ -498,6 +506,10 @@ func refreshWishlist(ctx context.Context, d *sql.DB, src Source, opt Options, re
 	}
 	// Whatever ended the matching (a rate limit, a timeout, an error of the lookup), what is matched is still priced below
 	// and the problem is reported at the end.
+	// A new entry may only now be known as a library game (it got its name or ITAD id above): move its alert too.
+	if err := carryToWishlist(d); err != nil {
+		return rep, err
+	}
 	// Look again: the prices are read for the ITAD ids just stored.
 	if active, err = activeWish(d); err != nil {
 		return rep, err
