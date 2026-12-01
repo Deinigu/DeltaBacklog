@@ -507,7 +507,8 @@ func syncWishlistFromSteam(ctx context.Context, d *sql.DB, wl WishlistSource, re
 	return entries, setSetting(d, "wish_synced_at", now())
 }
 
-// refreshWishlist matches the new games of the wishlist Steam just sent (entries) with ITAD and reads the prices of all,
+// refreshWishlist matches the new games of the stored wishlist with ITAD and reads the prices of all (entries: what Steam
+// just sent, nil when it could not be read),
 // like the library's refresh (same pacing through src, same stale-write guards). done/total carry on the progress of the
 // library part.
 func refreshWishlist(ctx context.Context, d *sql.DB, src Source, opt Options, entries []WishEntry, rep Report, done, total int) (Report, error) {

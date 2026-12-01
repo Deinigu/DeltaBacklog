@@ -489,9 +489,11 @@ func Refresh(ctx context.Context, d *sql.DB, src Source, opt Options) (Report, e
 		}
 		progress(done, total)
 	}
-	if entries == nil { // no wishlist, or Steam could not be read (rep.WishNote)
+	if opt.Wishlist == nil {
 		return rep, nil
 	}
+	// Also when Steam could not be read (entries nil, rep.WishNote): the library part leaves the stored games out, so
+	// they are priced here or nowhere.
 	return refreshWishlist(ctx, d, src, opt, entries, rep, done, total)
 }
 

@@ -324,3 +324,33 @@ func TestRemovingTheWishlistDoesNotRepeatAlerts(t *testing.T) {
 		t.Fatal("turned on in the library, muted again")
 	}
 }
+
+// While Steam cannot be read (an empty or private wishlist too) the stored games are still priced and alerted: the
+// library part leaves them out, so nothing else would.
+func TestUnreadableWishlistIsStillPricedAndAlerted(t *testing.T) {
+	d := newDB(t)
+	src := wishSource()
+	src.prices["w10"] = Overview{Current: cur(900, 2000, 55), Low: &Low{Shop: "GOG", Price: eur(500)}}
+	wl := &fakeWish{entries: entries(10)}
+	ctx := context.Background()
+	addGame(t, d, 1, "Twin", "backlog", "https://store.steampowered.com/app/10/X/")
+	if _, err := Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil {
+		t.Fatal(err)
+	}
+	wl.err = ErrWishlistEmpty
+	src.prices["w10"] = Overview{Current: cur(500, 2000, 75), Low: &Low{Shop: "GOG", Price: eur(500)}}
+	rep, err := Refresh(ctx, d, src, Options{Wishlist: wl})
+	if err != nil || rep.WishPriced != 1 || rep.WishNote == "" {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	if n := count(t, d, `SELECT cur_price FROM wish_price WHERE appid = 10`); n != 500 {
+		t.Fatalf("new price: %d", n)
+	}
+	res, err := CheckWith(ctx, d, src, wl, nil)
+	if err != nil || len(res.Alerts) != 1 || res.Alerts[0].AppID != 10 {
+		t.Fatalf("alert from the wishlist side: %+v %v", res.Alerts, err)
+	}
+	if res, err = CheckWith(ctx, d, src, wl, nil); err != nil || len(res.Alerts) != 0 {
+		t.Fatalf("told once: %+v %v", res.Alerts, err)
+	}
+}
