@@ -379,6 +379,18 @@ func Refresh(ctx context.Context, d *sql.DB, src Source, opt Options) (Report, e
 	if src == nil || !src.Configured() {
 		return rep, ErrNotConfigured
 	}
+	// The wishlist is read first: which library games are left out depends on it (see syncWishlistFromSteam).
+	var entries []WishEntry
+	if opt.Wishlist != nil {
+		var err error
+		if entries, err = syncWishlistFromSteam(ctx, d, opt.Wishlist, &rep); err != nil {
+			if isStop(err) {
+				rep.Stopped = err.Error()
+				return rep, nil
+			}
+			return rep, err
+		}
+	}
 	games, err := watchedGames(d, opt.Wishlist != nil)
 	if err != nil {
 		return rep, err
@@ -473,10 +485,10 @@ func Refresh(ctx context.Context, d *sql.DB, src Source, opt Options) (Report, e
 		}
 		progress(done, total)
 	}
-	if opt.Wishlist == nil {
+	if entries == nil { // no wishlist, or Steam could not be read (rep.WishNote)
 		return rep, nil
 	}
-	return refreshWishlist(ctx, d, src, opt, rep, done, total)
+	return refreshWishlist(ctx, d, src, opt, entries, rep, done, total)
 }
 
 // RefreshOne reads the prices of one matched game (after the owner fixed its match).

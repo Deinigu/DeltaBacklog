@@ -134,6 +134,10 @@ func carryToWishlist(d *sql.DB) error {
 	}
 	for gameID, apps := range twins {
 		for _, appid := range apps {
+			// A mute follows too, whatever was or was not announced.
+			if _, err := d.Exec(`UPDATE wish_item SET muted = 1 WHERE appid = ? AND EXISTS (SELECT 1 FROM deal_alert WHERE game_id = ? AND muted = 1)`, appid, gameID); err != nil {
+				return err
+			}
 			res, err := d.Exec(`UPDATE wish_item SET (last_alert_price, last_alert_kind, last_alert_at, seen, pending) =
 				(SELECT last_alert_price, last_alert_kind, last_alert_at, seen, pending FROM deal_alert WHERE game_id = ?1)
 				WHERE appid = ?2 AND EXISTS (SELECT 1 FROM deal_alert a WHERE a.game_id = ?1 AND a.last_alert_at IS NOT NULL
@@ -307,7 +311,8 @@ func SetWishHidden(d *sql.DB, appid int64, hide bool) error {
 	return nil
 }
 
-// SetWishMuted turns the alerts of a wishlist game off (or on again).
+// SetWishMuted turns the alerts of a wishlist game off (or on again). Turning them on also unmutes the library games it
+// is, whose mute would otherwise be copied back at the next run (see carryToWishlist) with no way to turn it off.
 func SetWishMuted(d *sql.DB, appid int64, mute bool) error {
 	res, err := d.Exec(`UPDATE wish_item SET muted = ? WHERE appid = ?`, b2i(mute), appid)
 	if err != nil {
@@ -315,6 +320,20 @@ func SetWishMuted(d *sql.DB, appid int64, mute bool) error {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrUnknownWish
+	}
+	if mute {
+		return nil
+	}
+	twins, err := wishTwins(d)
+	if err != nil {
+		return err
+	}
+	for gameID, apps := range twins {
+		if slices.Contains(apps, appid) {
+			if _, err := d.Exec(`UPDATE deal_alert SET muted = 0 WHERE game_id = ?`, gameID); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -377,6 +396,10 @@ func syncWishlist(d *sql.DB, entries []WishEntry) (removed int, err error) {
 			if keep[appid] {
 				continue
 			}
+			if _, err := tx.Exec(`INSERT INTO deal_alert(game_id, muted) SELECT ?, 1 FROM wish_item WHERE appid = ? AND muted = 1
+				ON CONFLICT(game_id) DO UPDATE SET muted = 1`, gameID, appid); err != nil {
+				return 0, err
+			}
 			// Not pending: what Telegram has not had yet is dropped with the wishlist game.
 			if _, err := tx.Exec(`INSERT INTO deal_alert(game_id, last_alert_price, last_alert_kind, last_alert_at, seen)
 				SELECT ?, last_alert_price, last_alert_kind, last_alert_at, seen FROM wish_item WHERE appid = ? AND last_alert_at IS NOT NULL
@@ -425,22 +448,15 @@ func (r wishRow) needsMatch() bool {
 	return err != nil || time.Since(at) > retryUnmatched
 }
 
-// refreshWishlist reads the wishlist, matches new games with ITAD and reads the prices of all, like the library's refresh
-// (same pacing through src, same stale-write guards). A Steam problem is reported in rep.WishNote and never fails the run.
-// done/total carry on the progress of the library part.
-func refreshWishlist(ctx context.Context, d *sql.DB, src Source, opt Options, rep Report, done, total int) (Report, error) {
-	stop := func(err error) (Report, error) {
-		var rl *RateLimitError
-		if errors.As(err, &rl) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			rep.Stopped = err.Error()
-			return rep, nil
-		}
-		return rep, err
-	}
-	entries, err := opt.Wishlist.Wishlist(ctx)
+// syncWishlistFromSteam is the first step of a refresh with a wishlist, before the library part: that part leaves out
+// the games on the stored wishlist, so the list has to be the current one, or a game that just left it would come back
+// with an old price. A Steam problem is reported in rep.WishNote and never fails the run; the stored list stays and nil
+// entries are returned.
+func syncWishlistFromSteam(ctx context.Context, d *sql.DB, wl WishlistSource, rep *Report) ([]WishEntry, error) {
+	entries, err := wl.Wishlist(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
-			return stop(ctx.Err())
+			return nil, ctx.Err()
 		}
 		if errors.Is(err, ErrWishlistEmpty) {
 			rep.WishNote = err.Error()
@@ -448,25 +464,34 @@ func refreshWishlist(ctx context.Context, d *sql.DB, src Source, opt Options, re
 			rep.WishNote = "Steam wishlist: " + err.Error() // Steam errors never carry the SteamID (see Steam.Wishlist)
 		}
 		if e := setSetting(d, "wish_status", rep.WishNote); e != nil {
-			return rep, e
+			return nil, e
 		}
-		if e := carryToWishlist(d); e != nil { // the stored list stays in use
-			return rep, e
-		}
-		return rep, nil
+		return nil, carryToWishlist(d) // the stored list stays in use
 	}
 	if _, err := syncWishlist(d, entries); err != nil {
-		return rep, err
+		return nil, err
 	}
 	// The library list leaves these games out from now on, so their standing alerts move over now: the app's Refresh
 	// never runs Evaluate.
 	if err := carryToWishlist(d); err != nil {
-		return rep, err
+		return nil, err
 	}
 	if err := setSetting(d, "wish_status", ""); err != nil {
-		return rep, err
+		return nil, err
 	}
-	if err := setSetting(d, "wish_synced_at", now()); err != nil {
+	return entries, setSetting(d, "wish_synced_at", now())
+}
+
+// refreshWishlist matches the new games of the wishlist Steam just sent (entries) with ITAD and reads the prices of all,
+// like the library's refresh (same pacing through src, same stale-write guards). done/total carry on the progress of the
+// library part.
+func refreshWishlist(ctx context.Context, d *sql.DB, src Source, opt Options, entries []WishEntry, rep Report, done, total int) (Report, error) {
+	stop := func(err error) (Report, error) {
+		var rl *RateLimitError
+		if errors.As(err, &rl) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			rep.Stopped = err.Error()
+			return rep, nil
+		}
 		return rep, err
 	}
 	active, err := activeWish(d)

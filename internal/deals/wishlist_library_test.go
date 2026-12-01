@@ -203,3 +203,82 @@ func wishAlertPrice(t *testing.T, d *sql.DB, appid int64) (price int64) {
 	}
 	return price
 }
+
+// A game that left the wishlist since the last run is priced as a library game in the same run, not shown with the price
+// it had before it was wishlisted.
+func TestGameLeavingTheWishlistIsPricedInTheSameRun(t *testing.T) {
+	d, src := alertDB(t) // game 1, "g1" in ITAD
+	exec(t, d, `INSERT OR REPLACE INTO game_link(game_id, kind, url) VALUES (1, 'steam', 'https://store.steampowered.com/app/10/X/')`)
+	src.byApp = map[int64]Game{10: {ID: "g1", Title: "Hollow Knight"}}
+	setPrice(src, "g1", cur(500, 1500, 66), 500)
+	ctx := context.Background()
+	if _, err := Refresh(ctx, d, src, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	wl := &fakeWish{entries: entries(10, 20)}
+	if _, err := Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil {
+		t.Fatal(err)
+	}
+	const old = "2020-01-01T00:00:00Z"
+	exec(t, d, `UPDATE deal_price SET fetched_at = ?`, old)
+	wl.entries = entries(20)
+	start := time.Now().UTC().Format(timeFmt)
+	if _, err := Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil {
+		t.Fatal(err)
+	}
+	var at string
+	if err := d.QueryRow(`SELECT fetched_at FROM deal_price WHERE game_id = 1`).Scan(&at); err != nil || at < start {
+		t.Fatalf("price from this run: %s (started %s) %v", at, start, err)
+	}
+}
+
+// A mute follows the game to the wishlist and back, and turning the alerts on there sticks.
+func TestMuteFollowsTheGameBetweenTheParts(t *testing.T) {
+	d := newDB(t)
+	src := wishSource()
+	wl := &fakeWish{entries: entries(10, 20)}
+	ctx := context.Background()
+	addGame(t, d, 1, "Muted In Library", "backlog", "https://store.steampowered.com/app/10/X/")
+	addGame(t, d, 2, "Muted On Wishlist", "backlog", "https://store.steampowered.com/app/20/X/")
+	if err := SetMuted(d, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	refresh := func() {
+		t.Helper()
+		if _, err := Refresh(ctx, d, src, Options{Wishlist: wl}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh()
+	if got := wishRowsOf(t, d); !got[10].Muted || got[20].Muted {
+		t.Fatalf("library mute on the wishlist row: %+v", got)
+	}
+	// Turned on again from the wishlist row: the next run does not mute it back.
+	if err := SetWishMuted(d, 10, false); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	if got := wishRowsOf(t, d); got[10].Muted || count(t, d, `SELECT muted FROM deal_alert WHERE game_id = 1`) != 0 {
+		t.Fatalf("stays on: %+v", got[10])
+	}
+	if err := SetWishMuted(d, 10, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetWishMuted(d, 20, true); err != nil {
+		t.Fatal(err)
+	}
+	wl.entries = entries(30)
+	refresh()
+	l, err := Load(d, true)
+	if err != nil || !slices.Equal(l.Muted, []int64{1, 2}) {
+		t.Fatalf("muted back in the library: %v %v", l.Muted, err)
+	}
+}
+
+func count(t *testing.T, d *sql.DB, q string) (n int) {
+	t.Helper()
+	if err := d.QueryRow(q).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
