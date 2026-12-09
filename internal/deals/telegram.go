@@ -31,6 +31,19 @@ var (
 	ErrBadChatID = errors.New("bad chat id format")
 )
 
+// TemporaryError is a delivery failure that should pass by itself: Telegram did not answer, could not be reached, or
+// answered HTTP 429 or 5xx. Its alerts stay pending and are sent again; a setup problem (a 4xx such as "chat not
+// found") is a plain error instead.
+type TemporaryError struct{ Msg string }
+
+func (e *TemporaryError) Error() string { return e.Msg }
+
+// IsTemporary reports whether err is (or wraps) a TemporaryError.
+func IsTemporary(err error) bool {
+	var t *TemporaryError
+	return errors.As(err, &t)
+}
+
 // telegramAPI is where Telegram's Bot API is; tests point their client to their own server.
 const telegramAPI = "https://api.telegram.org"
 
@@ -83,9 +96,9 @@ func (t *Telegram) Send(ctx context.Context, text, preview string) error {
 			err = ue.Err // *url.Error carries the address
 		}
 		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "Client.Timeout") {
-			return errors.New("Telegram did not answer within 10 s")
+			return &TemporaryError{"Telegram did not answer within 10 s"}
 		}
-		return errors.New("Telegram could not be reached")
+		return &TemporaryError{"Telegram could not be reached"}
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
@@ -99,11 +112,15 @@ func (t *Telegram) Send(ctx context.Context, text, preview string) error {
 		Description string `json:"description"`
 	}
 	json.Unmarshal(data, &reply)
+	msg := fmt.Sprintf("Telegram answered HTTP %d", resp.StatusCode)
 	if d := strings.TrimSpace(reply.Description); d != "" {
 		if r := []rune(d); len(r) > 200 { // runes: a cut must not split a character
 			d = string(r[:200]) + "…"
 		}
-		return fmt.Errorf("Telegram answered HTTP %d: %s", resp.StatusCode, d)
+		msg += ": " + d
 	}
-	return fmt.Errorf("Telegram answered HTTP %d", resp.StatusCode)
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		return &TemporaryError{msg}
+	}
+	return errors.New(msg)
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -150,5 +151,49 @@ func TestSteamFromEnvNeverLogsTheID(t *testing.T) {
 	t.Setenv("STEAM_ID", "76561198000000000")
 	if steamFromEnv(t.TempDir()) == nil || strings.Contains(logged.String(), "76561198000000000") {
 		t.Errorf("good id: %q", logged.String())
+	}
+}
+
+// down is a Telegram that never takes a message, failing with err.
+type down struct{ err error }
+
+func (d down) Send(context.Context, string, string) error { return d.err }
+
+func TestDealsCheckShortTelegramOutageIsNoFailure(t *testing.T) {
+	old := deals.DeliveryRetryDelay
+	deals.DeliveryRetryDelay = 0
+	t.Cleanup(func() { deals.DeliveryRetryDelay = old })
+	path := filepath.Join(t.TempDir(), "app.db")
+	d, err := db.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Exec(`INSERT INTO game(id, title, title_sort, status_id) VALUES (1, 'Hades', 'hades', (SELECT id FROM status WHERE code = 'backlog'))`)
+	d.Close()
+
+	// Telegram unreachable: a warning, exit 0 (the alert stays pending for the next check).
+	var out bytes.Buffer
+	unreachable := down{&deals.TemporaryError{Msg: "Telegram could not be reached"}}
+	if code := runDealsCheck(path, fakeITAD{}, nil, unreachable, &out); code != 0 || !strings.Contains(out.String(), "warning: some alerts were not delivered") {
+		t.Fatalf("short outage: %d %q", code, out.String())
+	}
+	// Still failing a day later: now the run fails, so the dashboard hears of it.
+	d, _ = db.Open(path)
+	d.Exec(`UPDATE setting SET value = ? WHERE key = 'deals_undelivered_since'`, time.Now().Add(-25*time.Hour).UTC().Format("2006-01-02T15:04:05Z"))
+	d.Close()
+	out.Reset()
+	if code := runDealsCheck(path, fakeITAD{}, nil, unreachable, &out); code != 1 || !strings.Contains(out.String(), "failed: Telegram has not taken the alerts since") {
+		t.Fatalf("long outage: %d %q", code, out.String())
+	}
+	// A setup error (chat not found) fails at once.
+	out.Reset()
+	if code := runDealsCheck(path, fakeITAD{}, nil, down{errors.New("Telegram answered HTTP 400: Bad Request: chat not found")}, &out); code != 1 || !strings.Contains(out.String(), "failed: some alerts") {
+		t.Fatalf("setup error: %d %q", code, out.String())
+	}
+	// Telegram is back: delivered, exit 0.
+	n := &collect{}
+	out.Reset()
+	if code := runDealsCheck(path, fakeITAD{}, nil, n, &out); code != 0 || len(n.sent) != 1 {
+		t.Fatalf("recovery: %d %q %q", code, out.String(), n.sent)
 	}
 }
