@@ -488,6 +488,8 @@ Before merging a PR: all of the above pass, the smoke test included; changes tha
 
 The program is **cross-compiled on the PC** and uploaded; the Pi never holds the source and never builds anything (compiling the SQLite library needs most of a 1GB Pi and minutes of CPU, which would starve the other services). It runs directly under **systemd**, with no container, to keep the memory use at about 15MB.
 
+**Who merges and deploys.** Pull requests are merged (merge commit, after every CI check is green) and deployed to the owner's Pi by the coding agent without waiting for the owner, as set in `CLAUDE.md` ("Merge and deploy on your own"). Every merge that changes the program is deployed right after it; the agent stops and asks only when a check, merge or deploy fails, or the change needs a manual step on the Pi.
+
 **Deploy or update (from the PC, Go on PATH, `ssh raspberry` working, or `DEPLOY_HOST=user@host`):**
 
 ```sh
