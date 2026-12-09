@@ -96,6 +96,23 @@ test('year picker ignores out-of-range or future library years when picking the 
   assert.equal(yearOptions(2026, [1900, 2030, 2022]).at(-3), '2022');
 });
 
+test('year picker offers future years the library already uses, from the latest one down', () => {
+  const o = yearOptions(2026, [2020, 2027]);
+  assert.deepEqual(o.slice(0, 3), ['2027', '2026', '2025']);
+  assert.equal(o.at(-3), '2020');
+  assert.equal(o.length, 2027 - 2020 + 1 + 2);
+});
+
+test('year picker with only future library years still offers the last 10 years', () => {
+  const o = yearOptions(2026, [2027]);
+  assert.equal(o[0], '2027');
+  assert.equal(o.at(-3), '2017');
+});
+
+test('year picker ignores library years past the accepted range', () => {
+  assert.equal(yearOptions(2026, [2101, 2022])[0], '2026');
+});
+
 test('libraryYears lists each played year once', () => {
   assert.deepEqual(libraryYears([{ years: [2020, 2021] }, { years: [2021] }, { years: [] }]).sort(), [2020, 2021]);
 });

@@ -68,6 +68,7 @@ All notable changes to DeltaBacklog are documented here. The format follows [Kee
 
 ### Fixed
 
+- **Future years in *Played in***: a year later than the current one that a game already has (for example 2027) was missing from the years list of the Edit and Add forms and the table. The list now starts at the latest year your library uses when that is in the future.
 - Games on your Steam wishlist now always show in Deals' Wishlist section, even when they are in your library (for example owned on GOG), tagged In library; they are no longer listed twice.
 - Phone: tapping a page in the **More** sheet (Deals, Stats, Series, …) could leave you on the Library. Closing the sheet stepped history back while the page change was still happening, and some phone browsers applied the step back last. In-app links inside a sheet or drawer no longer step back (service worker v78).
 - Deals: tapping a game opens its actions again (View deal, Hide, …); a script error had stopped the menu from opening since preferred stores.

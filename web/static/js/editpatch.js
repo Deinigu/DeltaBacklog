@@ -88,14 +88,16 @@ export function libraryYears(games) {
 }
 
 /**
- * The values offered when picking years played: from the earliest year the library already uses up to this year
+ * The values offered when picking years played, newest first: from this year, or the latest year the library
+ * already uses when that is later (a game marked as played next year), down to the earliest year the library uses
  * (the last 10 years while the library has none), then the named periods. A year a game already has is always
- * shown by the picker itself, and an older year can be typed in.
+ * shown by the picker itself, and any other year can be typed in.
  */
 export function yearOptions(now = new Date().getFullYear(), used = []) {
-  const past = used.filter((y) => y >= MIN_YEAR && y <= now);
-  const from = past.length ? Math.min(...past) : now - 9;
-  return [...Array.from({ length: now - from + 1 }, (_, i) => String(now - i)), 'Childhood', 'Always'];
+  const valid = used.filter((y) => y >= MIN_YEAR && y <= MAX_YEAR);
+  const from = Math.min(...valid.filter((y) => y <= now), now - (valid.some((y) => y <= now) ? 0 : 9));
+  const to = Math.max(now, ...valid);
+  return [...Array.from({ length: to - from + 1 }, (_, i) => String(to - i)), 'Childhood', 'Always'];
 }
 
 /** A typed value for the years picker: a four-digit year or a period name, normalised; null when it is neither. */
