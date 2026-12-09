@@ -68,6 +68,7 @@ All notable changes to DeltaBacklog are documented here. The format follows [Kee
 
 ### Fixed
 
+- **A short Telegram outage no longer fails the price check**: when Telegram could not be reached or did not answer, `deals-check` exited 1 and `deltabacklog-deals.service` stayed failed (and was reported as a failed service) until the next run, although the alerts were already kept for the next check. Such a failure is now retried once after 30 seconds, then logged as a warning and the check exits 0. It still fails for a refused token or chat, or when Telegram has not taken the alerts for 24 hours.
 - **Future years in *Played in***: a year later than the current one that a game already has (for example 2027) was missing from the years list of the Edit and Add forms and the table. The list now starts at the latest year your library uses when that is in the future.
 - Games on your Steam wishlist now always show in Deals' Wishlist section, even when they are in your library (for example owned on GOG), tagged In library; they are no longer listed twice.
 - Phone: tapping a page in the **More** sheet (Deals, Stats, Series, …) could leave you on the Library. Closing the sheet stepped history back while the page change was still happening, and some phone browsers applied the step back last. In-app links inside a sheet or drawer no longer step back (service worker v78).

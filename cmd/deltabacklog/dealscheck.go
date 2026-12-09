@@ -114,9 +114,23 @@ func checkDB(d *sql.DB, src deals.Source, wl deals.WishlistSource, notify deals.
 		fmt.Fprint(out, ", sent to Telegram")
 	}
 	fmt.Fprintln(out)
+	var ue *deals.UndeliveredError
+	if errors.As(err, &ue) && ue.Temporary && time.Since(ue.Since) < undeliveredGrace {
+		// A short Telegram outage: the alerts are sent at the next check, so the run (and its systemd unit) has not failed.
+		fmt.Fprintln(out, "warning:", err)
+		return 0
+	}
 	if err != nil {
+		if ue != nil && ue.Temporary {
+			fmt.Fprintf(out, "failed: Telegram has not taken the alerts since %s: %v\n", ue.Since.Local().Format("2006-01-02 15:04"), err)
+			return 1
+		}
 		fmt.Fprintln(out, "failed:", err) // the errors never carry a key or token
 		return 1
 	}
 	return 0
 }
+
+// undeliveredGrace is how long alerts may stay undelivered because of temporary Telegram failures (about four checks)
+// before deals-check fails, so a real problem still reaches the dashboard.
+var undeliveredGrace = 24 * time.Hour

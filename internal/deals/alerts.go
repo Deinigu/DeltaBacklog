@@ -414,14 +414,15 @@ func deliver(ctx context.Context, d *sql.DB, notify Notifier, now time.Time, wit
 	} else if _, err := d.Exec(`UPDATE wish_item SET pending = 0 WHERE pending = 1`); err != nil {
 		return err
 	}
-	var first error
-	for _, m := range messageGroups(pend) {
+	groups := messageGroups(pend)
+	failed := map[int]error{} // index in groups → why it was not delivered
+	send := func(i int) error {
+		m := groups[i]
 		if err := notify.Send(ctx, m.text, m.preview); err != nil {
-			if first == nil {
-				first = err
-			}
-			continue
+			failed[i] = err
+			return nil
 		}
+		delete(failed, i)
 		for _, id := range m.ids {
 			if _, err := d.Exec(`UPDATE deal_alert SET pending = 0 WHERE game_id = ?`, id); err != nil {
 				return err
@@ -433,11 +434,91 @@ func deliver(ctx context.Context, d *sql.DB, notify Notifier, now time.Time, wit
 			}
 		}
 		res.Sent = true
+		return nil
 	}
-	if first != nil {
-		return fmt.Errorf("some alerts were not delivered and are tried again at the next check: %w", first)
+	for i := range groups {
+		if err := send(i); err != nil {
+			return err
+		}
 	}
-	return nil
+	// Telegram's outages are short: wait once and try the messages that failed for a temporary reason again.
+	if retry := temporaryFailures(groups, failed); len(retry) > 0 && sleepCtx(ctx, DeliveryRetryDelay) {
+		for _, i := range retry {
+			if err := send(i); err != nil {
+				return err
+			}
+		}
+	}
+	if len(failed) == 0 {
+		_, err := d.Exec(`DELETE FROM setting WHERE key = 'deals_undelivered_since'`)
+		return err
+	}
+	// The first failure of a streak is kept, so the caller can tell a short outage from one that lasts.
+	since := now
+	if _, err := d.Exec(`INSERT INTO setting(key, value) VALUES ('deals_undelivered_since', ?) ON CONFLICT(key) DO NOTHING`,
+		now.UTC().Format(timeFmt)); err != nil {
+		return err
+	}
+	var v string
+	if d.QueryRow(`SELECT value FROM setting WHERE key = 'deals_undelivered_since'`).Scan(&v) == nil {
+		if t, err := time.Parse(timeFmt, v); err == nil {
+			since = t
+		}
+	}
+	ue := &UndeliveredError{Since: since, Temporary: true}
+	for i := range groups {
+		if err, ok := failed[i]; ok {
+			if ue.First == nil {
+				ue.First = err
+			}
+			ue.Temporary = ue.Temporary && IsTemporary(err)
+		}
+	}
+	return ue
+}
+
+// DeliveryRetryDelay is how long a check waits before it sends the messages that failed for a temporary reason once
+// more. Tests set it to 0.
+var DeliveryRetryDelay = 30 * time.Second
+
+// UndeliveredError is a check whose alerts were not all delivered. They stay pending and are tried again at the next
+// check. Temporary: every failure was a TemporaryError. Since: when the current streak of failed deliveries began.
+type UndeliveredError struct {
+	First     error
+	Since     time.Time
+	Temporary bool
+}
+
+func (e *UndeliveredError) Error() string {
+	return "some alerts were not delivered and are tried again at the next check: " + e.First.Error()
+}
+
+func (e *UndeliveredError) Unwrap() error { return e.First }
+
+// temporaryFailures lists, in order, the failed groups whose failure was temporary.
+func temporaryFailures(groups []message, failed map[int]error) []int {
+	var out []int
+	for i := range groups {
+		if err, ok := failed[i]; ok && IsTemporary(err) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// sleepCtx waits for d, or less when ctx ends; it reports whether the wait ran to its end.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // pendingAlerts lists the alerts that still have to be sent to Telegram and still stand: watched, not muted, the price
