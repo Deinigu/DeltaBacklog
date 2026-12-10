@@ -6,17 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"unicode"
 )
 
 // Preferred stores: the owner ranks shops (Steam over Epic, say). The price kept for a game is the offer of the
 // highest-ranked shop that sells it, not the cheapest one; a clearly cheaper offer elsewhere is kept as a hint (alt).
-// An empty list means the cheapest offer, as before.
+// An empty list means the cheapest offer, as before. With Only set, shops not on the list are left out altogether: prices,
+// lows and alerts come from the listed shops alone (an Epic or Microsoft Store offer never shows or alerts).
 
 const (
 	settingStores    = "deals_stores"
 	settingThreshold = "deals_store_threshold"
+	settingOnly      = "deals_store_only"
 
 	// DefaultThreshold is how much cheaper (percent) another shop must be to be shown as a hint.
 	DefaultThreshold = 15
@@ -25,11 +28,16 @@ const (
 	maxStoreName = 60
 )
 
-// StorePrefs is the ranking: Shops in order of preference, Threshold in percent.
+// StorePrefs is the ranking: Shops in order of preference, Threshold in percent. Only limits every price to the listed
+// shops (see Scoped).
 type StorePrefs struct {
 	Shops     []string `json:"stores"`
 	Threshold int      `json:"threshold"`
+	Only      bool     `json:"only"`
 }
+
+// Limited reports whether prices come from the listed shops alone.
+func (p StorePrefs) Limited() bool { return p.Only && len(p.Shops) > 0 }
 
 // Active reports whether a ranking is set (otherwise prices are the cheapest offer, as ever).
 func (p StorePrefs) Active() bool { return len(p.Shops) > 0 }
@@ -66,6 +74,9 @@ func (p StorePrefs) Validate() error {
 	if p.Threshold < 0 || p.Threshold > 100 {
 		return errors.New("threshold must be between 0 and 100")
 	}
+	if p.Only && len(p.Shops) == 0 {
+		return errors.New("list at least one store to use only the listed stores")
+	}
 	return nil
 }
 
@@ -82,6 +93,7 @@ func LoadStorePrefs(d *sql.DB) StorePrefs {
 			p.Threshold = n
 		}
 	}
+	p.Only = settingValue(d, settingOnly) == "1"
 	if p.Validate() != nil {
 		return StorePrefs{Shops: []string{}, Threshold: DefaultThreshold}
 	}
@@ -97,14 +109,26 @@ func SaveStorePrefs(d *sql.DB, p StorePrefs) error {
 		return err
 	}
 	b, _ := json.Marshal(p.Shops)
+	old := LoadStorePrefs(d)
+	only := "0"
+	if p.Only {
+		only = "1"
+	}
 	tx, err := d.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for k, v := range map[string]string{settingStores: string(b), settingThreshold: fmt.Sprint(p.Threshold)} {
+	for k, v := range map[string]string{settingStores: string(b), settingThreshold: fmt.Sprint(p.Threshold), settingOnly: only} {
 		if _, err := tx.Exec(`INSERT INTO setting(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, k, v); err != nil {
 			return err
+		}
+	}
+	if scopeKey(old) != scopeKey(p) { // other shops count now: the two-year lows read from their history are stale
+		for _, t := range []string{"deal_price", "wish_price"} {
+			if _, err := tx.Exec(`UPDATE ` + t + ` SET low2y_price = NULL, low2y_checked_at = NULL`); err != nil {
+				return err
+			}
 		}
 	}
 	if len(p.Shops) == 0 { // no ranking: the hints of the old one are stale
@@ -156,6 +180,37 @@ func Choose(offers []Current, p StorePrefs) (chosen, alt *Current) {
 		return &c, &a
 	}
 	return &c, nil
+}
+
+// scopeKey names the shops prices may come from ("" = all of them), to tell when that changed.
+func scopeKey(p StorePrefs) string {
+	if !p.Limited() {
+		return ""
+	}
+	k := make([]string, len(p.Shops))
+	for i, s := range p.Shops {
+		k[i] = strings.ToLower(s)
+	}
+	sort.Strings(k)
+	return strings.Join(k, "\n")
+}
+
+type shopsKey struct{}
+
+// Scoped returns ctx carrying the shops every price must come from when the owner uses only the listed stores (otherwise
+// ctx as it is). The Client reads it and asks ITAD for those shops alone, so the current price, the all-time low, the
+// per-shop offers and the price history all leave the other shops out.
+func Scoped(ctx context.Context, p StorePrefs) context.Context {
+	if !p.Limited() {
+		return ctx
+	}
+	return context.WithValue(ctx, shopsKey{}, append([]string(nil), p.Shops...))
+}
+
+// ScopedShops is the list Scoped put in ctx (nil = every shop).
+func ScopedShops(ctx context.Context) []string {
+	s, _ := ctx.Value(shopsKey{}).([]string)
+	return s
 }
 
 // ShopSource is the optional per-shop price lookup (the real Client has it): every shop's current offer for many games in

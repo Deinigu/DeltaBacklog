@@ -583,6 +583,7 @@ func refreshWishlist(ctx context.Context, d *sql.DB, src Source, opt Options, en
 	progress()
 	country := Country(d)
 	prefs := LoadStorePrefs(d)
+	ctx = Scoped(ctx, prefs)
 	offers, err := loadOffers(ctx, src, ids, country, prefs)
 	if err != nil {
 		return stop(err)
@@ -827,6 +828,7 @@ func fillWishTwoYearLows(ctx context.Context, d *sql.DB, hs HistorySource, now t
 		todo = append(todo, r)
 	}
 	country := Country(d)
+	ctx = Scoped(ctx, LoadStorePrefs(d)) // the two-year low of the listed stores alone, when only those count
 	for _, r := range todo {
 		if *budget <= 0 {
 			return nil

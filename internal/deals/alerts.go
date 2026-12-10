@@ -317,6 +317,7 @@ func fillTwoYearLows(ctx context.Context, d *sql.DB, hs HistorySource, now time.
 		return err
 	}
 	country := Country(d)
+	ctx = Scoped(ctx, LoadStorePrefs(d)) // the two-year low of the listed stores alone, when only those count
 	for _, j := range todo {
 		if budget <= 0 {
 			return nil // the rest next run: the history calls never starve the price steps of the next one

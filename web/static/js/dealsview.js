@@ -174,6 +174,7 @@ export function renderDeals(root) {
     closeSheet();
     let list = [...(info.stores?.stores || [])];
     let threshold = info.stores?.threshold ?? DEFAULT_THRESHOLD;
+    let only = !!info.stores?.only;
     let shops = [];
     const body = h('div.dl-stores-body');
     const err = h('p.hint.dl-stores-err', { role: 'alert' });
@@ -190,12 +191,17 @@ export function renderDeals(root) {
       const add = () => { const next = addStore(list, input.value); if (next === list && input.value.trim()) err.textContent = list.length >= MAX_STORES ? `At most ${MAX_STORES} stores.` : 'That store is already in the list.'; else err.textContent = ''; if (next !== list) input.value = ''; list = next; paint('add'); };
       const th = h('input', { type: 'number', min: 0, max: 100, step: 1, value: String(threshold), inputmode: 'numeric', 'aria-label': 'Percent cheaper before another store is shown',
         oninput: (e) => { const n = parseThreshold(e.target.value); if (n != null) threshold = n; } });
+      const onlyBox = h('input', { type: 'checkbox', 'data-fk': 'only', checked: (only && list.length) || null, disabled: !list.length || null,
+        onchange: (e) => { only = e.target.checked; paint('only'); } });
       body.replaceChildren(
         h('b.dl-sheet-title', {}, 'Preferred stores'),
         h('p.hint', {}, 'The price shown is the one at the first store on this list that sells the game. Stores you do not list come after, cheapest first. Leave the list empty to always show the cheapest price. Changes apply when you press Refresh prices; price alerts follow the store you rank first.'),
         list.length ? h('ol.dl-stores-list', {}, ...rows) : h('p.hint', {}, 'No store ranked: the cheapest price is shown.'),
         h('div.dl-store-add', {}, input, h('button.dl-act', { type: 'button', onclick: add }, 'Add'),
           h('datalist', { id: 'dl-shops' }, unusedShops(shops, list).map((s) => h('option', { value: s })))),
+        h('label.dl-store-only', {}, h('span', {}, h('b', {}, 'Only these stores'), h('br'), h('span.hint', {}, list.length
+          ? 'Prices, lows and alerts come from the listed stores alone; offers anywhere else (Epic, Microsoft Store…) are left out.'
+          : 'Add a store first.')), onlyBox),
         h('label.dl-store-th', {}, h('span', {}, 'Also show a cheaper offer elsewhere when it is more than'), th, h('span', {}, '% cheaper')),
         err,
         h('div.dl-acts', {}, h('button.dl-act.dl-save', { type: 'button', onclick: save }, 'Save'), h('button.dl-act.dl-close', { type: 'button', onclick: closeSheet }, 'Cancel')));
@@ -204,7 +210,7 @@ export function renderDeals(root) {
     async function save() {
       try {
         const refresh = info.refresh;
-        info = { ...(await dealsSetStores(list, threshold)), refresh };
+        info = { ...(await dealsSetStores(list, threshold, only && list.length > 0)), refresh };
         closeSheet();
         toast(list.length ? 'Preferred stores saved. Press Refresh prices to apply them.' : 'Preferred stores cleared. Press Refresh prices to apply.', 4000);
         draw();
@@ -413,7 +419,7 @@ export function renderDeals(root) {
     if (infoOpen && key !== infoKey) { // rebuilt only when it changes, so a focused button in it is not lost on a redraw
       infoKey = key;
       const text = wl ? 'Your Steam wishlist. Every game on it is listed here, also one in your library (for example owned on GOG), tagged In library. A game you take off your wishlist (for example by buying it on Steam) leaves; the wishlist is read when you press Refresh prices.'
-        : 'The price right now (at your preferred store when you set some, else the best price) and the historical low of the games you don’t own and haven’t played yet (those on your Steam wishlist are under Wishlist), from IsThereAnyDeal. A game at its historical low or its lowest price in 2 years gets an alert.';
+        : 'The price right now (at your preferred store when you set some, else the best price; with Only these stores, other stores are left out) and the historical low of the games you don’t own and haven’t played yet (those on your Steam wishlist are under Wishlist), from IsThereAnyDeal. A game at its historical low or its lowest price in 2 years gets an alert.';
       infoPanel.replaceChildren(h('p.hint', {}, text),
         h('div.dl-panel-btns', {}, h('button.dl-tg', { type: 'button', onclick: openStores }, nStores ? `Preferred stores (${nStores})` : 'Preferred stores'),
           info.telegram ? h('button.dl-tg', { type: 'button', onclick: (e) => telegramTest(e.currentTarget) }, 'Send test message') : null));
