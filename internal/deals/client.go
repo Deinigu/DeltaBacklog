@@ -119,7 +119,7 @@ type Client struct {
 	next   time.Time
 
 	shopsMu  sync.Mutex
-	shops    []string
+	shops    []shopInfo
 	shopsFor string
 	shopsAt  time.Time
 
@@ -363,6 +363,9 @@ func (c *Client) Overview(ctx context.Context, ids []string, country string) (ma
 		} `json:"prices"`
 	}
 	q := url.Values{"country": {country}, "vouchers": {"false"}}
+	if err := c.scope(ctx, q, country); err != nil {
+		return nil, err
+	}
 	if err := c.call(ctx, http.MethodPost, "/games/overview/v2", q, ids, &out); err != nil {
 		return nil, err
 	}
@@ -426,6 +429,9 @@ func (c *Client) LowSince(ctx context.Context, id, country string, since time.Ti
 		} `json:"deal"`
 	}
 	q := url.Values{"id": {id}, "country": {country}, "since": {since.Add(-lowLookback).UTC().Format("2006-01-02T15:04:05Z")}}
+	if err := c.scope(ctx, q, country); err != nil {
+		return Money{}, false, err
+	}
 	if err := c.call(ctx, http.MethodGet, "/games/history/v2", q, nil, &out); err != nil {
 		return Money{}, false, err
 	}
@@ -487,6 +493,9 @@ func (c *Client) Offers(ctx context.Context, ids []string, country string) (map[
 		} `json:"deals"`
 	}
 	q := url.Values{"country": {country}, "vouchers": {"false"}}
+	if err := c.scope(ctx, q, country); err != nil {
+		return nil, err
+	}
 	if err := c.call(ctx, http.MethodPost, "/games/prices/v3", q, ids, &out); err != nil {
 		return nil, err
 	}
@@ -506,30 +515,77 @@ func (c *Client) Offers(ctx context.Context, ids []string, country string) (map[
 // shopsTTL: the list of shops hardly changes, so one read serves a day.
 const shopsTTL = 24 * time.Hour
 
-// Shops is GET /service/shops/v1: the names of the shops ITAD tracks in a country, sorted. Cached for a day.
-func (c *Client) Shops(ctx context.Context, country string) ([]string, error) {
+type shopInfo struct {
+	ID    int    `json:"id"`
+	Title string `json:"title"`
+}
+
+// shopList is GET /service/shops/v1: the shops ITAD tracks in a country, sorted by name. Cached for a day.
+func (c *Client) shopList(ctx context.Context, country string) ([]shopInfo, error) {
 	c.shopsMu.Lock()
 	if c.shopsFor == country && time.Since(c.shopsAt) < shopsTTL && c.shops != nil {
-		out := append([]string(nil), c.shops...)
+		out := c.shops // never changed in place: a new read replaces the slice
 		c.shopsMu.Unlock()
 		return out, nil
 	}
 	c.shopsMu.Unlock()
-	var list []struct {
-		Title string `json:"title"`
-	}
+	var list []shopInfo
 	if err := c.call(ctx, http.MethodGet, "/service/shops/v1", url.Values{"country": {country}}, nil, &list); err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(list))
+	out := make([]shopInfo, 0, len(list))
 	for _, s := range list {
-		if ValidShopName(s.Title) {
-			names = append(names, s.Title)
+		if ValidShopName(s.Title) && s.ID > 0 {
+			out = append(out, s)
 		}
 	}
-	sort.Slice(names, func(i, j int) bool { return strings.ToLower(names[i]) < strings.ToLower(names[j]) })
+	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title) })
 	c.shopsMu.Lock()
-	c.shops, c.shopsFor, c.shopsAt = names, country, time.Now()
+	c.shops, c.shopsFor, c.shopsAt = out, country, time.Now()
 	c.shopsMu.Unlock()
-	return append([]string(nil), names...), nil
+	return out, nil
+}
+
+// Shops lists the names of the shops ITAD tracks in a country, sorted. Cached for a day.
+func (c *Client) Shops(ctx context.Context, country string) ([]string, error) {
+	list, err := c.shopList(ctx, country)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(list))
+	for i, s := range list {
+		names[i] = s.Title
+	}
+	return names, nil
+}
+
+// ErrNoListedShop: the owner uses only the listed stores, but ITAD knows none of them in this country.
+var ErrNoListedShop = errors.New("none of the listed stores is known to IsThereAnyDeal in this country")
+
+// scope adds ITAD's shops filter to q when ctx carries the listed stores (see Scoped): their ids, by name (case aside).
+// A listed name ITAD does not know is skipped; none known is ErrNoListedShop, never an unfiltered call.
+func (c *Client) scope(ctx context.Context, q url.Values, country string) error {
+	names := ScopedShops(ctx)
+	if len(names) == 0 {
+		return nil
+	}
+	list, err := c.shopList(ctx, country)
+	if err != nil {
+		return err
+	}
+	want := map[string]bool{}
+	for _, n := range names {
+		want[strings.ToLower(n)] = true
+	}
+	var ids []string
+	for _, s := range list {
+		if want[strings.ToLower(s.Title)] {
+			ids = append(ids, strconv.Itoa(s.ID))
+		}
+	}
+	if len(ids) == 0 {
+		return ErrNoListedShop
+	}
+	q.Set("shops", strings.Join(ids, ","))
+	return nil
 }

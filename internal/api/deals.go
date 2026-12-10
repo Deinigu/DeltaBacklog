@@ -279,14 +279,22 @@ func (s *Server) dealsSetStores(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Shops     []string `json:"stores"`
 		Threshold *int     `json:"threshold"`
+		Only      *bool    `json:"only"`
 	}
 	if !readJSON(w, r, &body, 8<<10) {
 		return
 	}
-	// A missing threshold keeps the current one (the default when none was ever set), not 0.
-	in := deals.StorePrefs{Shops: body.Shops, Threshold: deals.LoadStorePrefs(s.DB).Threshold}
+	// A missing threshold or only keeps the current one (the default when none was ever set), not 0 or false.
+	cur := deals.LoadStorePrefs(s.DB)
+	in := deals.StorePrefs{Shops: body.Shops, Threshold: cur.Threshold, Only: cur.Only}
 	if body.Threshold != nil {
 		in.Threshold = *body.Threshold
+	}
+	if body.Only != nil {
+		in.Only = *body.Only
+	}
+	if len(in.Shops) == 0 { // an empty list means every shop, whatever only said
+		in.Only = false
 	}
 	for i := range in.Shops {
 		in.Shops[i] = strings.TrimSpace(in.Shops[i])

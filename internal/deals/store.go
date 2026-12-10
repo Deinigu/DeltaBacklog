@@ -463,6 +463,8 @@ func Refresh(ctx context.Context, d *sql.DB, src Source, opt Options) (Report, e
 	progress(done, total)
 	country := Country(d)
 	prefs := LoadStorePrefs(d)
+	// Only the listed stores, when the owner asked for that.
+	ctx = Scoped(ctx, prefs)
 	offers, err := loadOffers(ctx, src, ids, country, prefs) // a few batched calls, only with a ranking
 	if err != nil {
 		return stop(err)
@@ -513,6 +515,7 @@ func RefreshOne(ctx context.Context, d *sql.DB, src Source, gameID int64) error 
 	}
 	country := Country(d)
 	prefs := LoadStorePrefs(d)
+	ctx = Scoped(ctx, prefs)
 	offers, err := loadOffers(ctx, src, []string{id}, country, prefs)
 	if err != nil {
 		return err
