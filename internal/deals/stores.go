@@ -13,31 +13,34 @@ import (
 
 // Preferred stores: the owner ranks shops (Steam over Epic, say). The price kept for a game is the offer of the
 // highest-ranked shop that sells it, not the cheapest one; a clearly cheaper offer elsewhere is kept as a hint (alt).
-// An empty list means the cheapest offer, as before. With Only set, shops not on the list are left out altogether: prices,
-// lows and alerts come from the listed shops alone (an Epic or Microsoft Store offer never shows or alerts).
+// An empty list means the cheapest offer, as before. Separately, the owner can untick shops (Excluded): those are left out
+// altogether, so their prices, lows and alerts never show (an Epic or Microsoft Store sale, say). Every shop counts by
+// default, also one ITAD adds later.
 
 const (
 	settingStores    = "deals_stores"
 	settingThreshold = "deals_store_threshold"
-	settingOnly      = "deals_store_only"
+	settingExcluded  = "deals_store_excluded"
 
 	// DefaultThreshold is how much cheaper (percent) another shop must be to be shown as a hint.
 	DefaultThreshold = 15
 	// MaxStores is the longest ranking.
-	MaxStores    = 30
+	MaxStores = 30
+	// MaxExcluded is the most shops that can be unticked (ITAD tracks about 50 per country).
+	MaxExcluded  = 200
 	maxStoreName = 60
 )
 
-// StorePrefs is the ranking: Shops in order of preference, Threshold in percent. Only limits every price to the listed
-// shops (see Scoped).
+// StorePrefs is the ranking (Shops in order of preference, Threshold in percent) and the shops left out (Excluded, see
+// Scoped).
 type StorePrefs struct {
 	Shops     []string `json:"stores"`
 	Threshold int      `json:"threshold"`
-	Only      bool     `json:"only"`
+	Excluded  []string `json:"excluded"`
 }
 
-// Limited reports whether prices come from the listed shops alone.
-func (p StorePrefs) Limited() bool { return p.Only && len(p.Shops) > 0 }
+// Limited reports whether some shops are left out.
+func (p StorePrefs) Limited() bool { return len(p.Excluded) > 0 }
 
 // Active reports whether a ranking is set (otherwise prices are the cheapest offer, as ever).
 func (p StorePrefs) Active() bool { return len(p.Shops) > 0 }
@@ -74,15 +77,25 @@ func (p StorePrefs) Validate() error {
 	if p.Threshold < 0 || p.Threshold > 100 {
 		return errors.New("threshold must be between 0 and 100")
 	}
-	if p.Only && len(p.Shops) == 0 {
-		return errors.New("list at least one store to use only the listed stores")
+	if len(p.Excluded) > MaxExcluded {
+		return fmt.Errorf("at most %d stores can be left out", MaxExcluded)
+	}
+	out := map[string]bool{}
+	for _, s := range p.Excluded {
+		if !ValidShopName(s) {
+			return errors.New("invalid store name")
+		}
+		if out[strings.ToLower(s)] {
+			return fmt.Errorf("%s is left out twice", s)
+		}
+		out[strings.ToLower(s)] = true
 	}
 	return nil
 }
 
 // LoadStorePrefs reads the ranking; a missing or damaged setting means no ranking and the default threshold.
 func LoadStorePrefs(d *sql.DB) StorePrefs {
-	p := StorePrefs{Shops: []string{}, Threshold: DefaultThreshold}
+	p := StorePrefs{Shops: []string{}, Threshold: DefaultThreshold, Excluded: []string{}}
 	var shops []string
 	if json.Unmarshal([]byte(settingValue(d, settingStores)), &shops) == nil && shops != nil {
 		p.Shops = shops
@@ -93,9 +106,12 @@ func LoadStorePrefs(d *sql.DB) StorePrefs {
 			p.Threshold = n
 		}
 	}
-	p.Only = settingValue(d, settingOnly) == "1"
+	var ex []string
+	if json.Unmarshal([]byte(settingValue(d, settingExcluded)), &ex) == nil && ex != nil {
+		p.Excluded = ex
+	}
 	if p.Validate() != nil {
-		return StorePrefs{Shops: []string{}, Threshold: DefaultThreshold}
+		return StorePrefs{Shops: []string{}, Threshold: DefaultThreshold, Excluded: []string{}}
 	}
 	return p
 }
@@ -105,21 +121,21 @@ func SaveStorePrefs(d *sql.DB, p StorePrefs) error {
 	if p.Shops == nil {
 		p.Shops = []string{}
 	}
+	if p.Excluded == nil {
+		p.Excluded = []string{}
+	}
 	if err := p.Validate(); err != nil {
 		return err
 	}
 	b, _ := json.Marshal(p.Shops)
 	old := LoadStorePrefs(d)
-	only := "0"
-	if p.Only {
-		only = "1"
-	}
+	ex, _ := json.Marshal(p.Excluded)
 	tx, err := d.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for k, v := range map[string]string{settingStores: string(b), settingThreshold: fmt.Sprint(p.Threshold), settingOnly: only} {
+	for k, v := range map[string]string{settingStores: string(b), settingThreshold: fmt.Sprint(p.Threshold), settingExcluded: string(ex)} {
 		if _, err := tx.Exec(`INSERT INTO setting(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, k, v); err != nil {
 			return err
 		}
@@ -182,13 +198,10 @@ func Choose(offers []Current, p StorePrefs) (chosen, alt *Current) {
 	return &c, nil
 }
 
-// scopeKey names the shops prices may come from ("" = all of them), to tell when that changed.
+// scopeKey names the shops left out ("" = none), to tell when that changed.
 func scopeKey(p StorePrefs) string {
-	if !p.Limited() {
-		return ""
-	}
-	k := make([]string, len(p.Shops))
-	for i, s := range p.Shops {
+	k := make([]string, len(p.Excluded))
+	for i, s := range p.Excluded {
 		k[i] = strings.ToLower(s)
 	}
 	sort.Strings(k)
@@ -197,18 +210,17 @@ func scopeKey(p StorePrefs) string {
 
 type shopsKey struct{}
 
-// Scoped returns ctx carrying the shops every price must come from when the owner uses only the listed stores (otherwise
-// ctx as it is). The Client reads it and asks ITAD for those shops alone, so the current price, the all-time low, the
-// per-shop offers and the price history all leave the other shops out.
+// Scoped returns ctx carrying the shops the owner left out (otherwise ctx as it is). The Client reads it and asks ITAD for
+// every other shop, so the current price, the all-time low, the per-shop offers and the price history all leave them out.
 func Scoped(ctx context.Context, p StorePrefs) context.Context {
 	if !p.Limited() {
 		return ctx
 	}
-	return context.WithValue(ctx, shopsKey{}, append([]string(nil), p.Shops...))
+	return context.WithValue(ctx, shopsKey{}, append([]string(nil), p.Excluded...))
 }
 
-// ScopedShops is the list Scoped put in ctx (nil = every shop).
-func ScopedShops(ctx context.Context) []string {
+// ExcludedShops is the list Scoped put in ctx (nil = no shop left out).
+func ExcludedShops(ctx context.Context) []string {
 	s, _ := ctx.Value(shopsKey{}).([]string)
 	return s
 }

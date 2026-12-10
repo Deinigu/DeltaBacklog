@@ -422,3 +422,25 @@ export const unusedShops = (shops, list) => {
   const used = new Set(list.map((s) => s.toLowerCase()));
   return (shops || []).filter((s) => !used.has(s.toLowerCase()));
 };
+
+/**
+ * The store checklist: every shop ITAD lists plus any left-out one it no longer lists (so it can be ticked again), sorted
+ * by name, each with on = counted. Every shop counts unless it is in excluded (case aside).
+ */
+export function storeChecklist(shops, excluded) {
+  const out = new Set((excluded || []).map((s) => s.toLowerCase()));
+  const seen = new Set();
+  const all = [];
+  for (const s of [...(shops || []), ...(excluded || [])]) {
+    if (seen.has(s.toLowerCase())) continue;
+    seen.add(s.toLowerCase());
+    all.push(s);
+  }
+  return all.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })).map((name) => ({ name, on: !out.has(name.toLowerCase()) }));
+}
+
+/** excluded after ticking (on) or unticking a shop. */
+export function setExcluded(excluded, name, on) {
+  const rest = (excluded || []).filter((s) => s.toLowerCase() !== name.toLowerCase());
+  return on ? rest : [...rest, name];
+}

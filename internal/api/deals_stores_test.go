@@ -93,24 +93,30 @@ func TestDealsStoresMissingThresholdKeepsTheCurrentOne(t *testing.T) {
 	}
 }
 
-func TestDealsStoresOnlyTheListed(t *testing.T) {
+func TestDealsStoresExcluded(t *testing.T) {
 	srv, _ := dealsServer(t, &shopsFake{})
-	only := func() any { _, out := send(t, "GET", srv.URL+"/api/deals/stores", nil); return out["only"] }
-	if only() != false {
-		t.Fatalf("default: %v", only())
+	excluded := func() string {
+		_, out := send(t, "GET", srv.URL+"/api/deals/stores", nil)
+		var n []string
+		for _, v := range out["excluded"].([]any) {
+			n = append(n, v.(string))
+		}
+		return strings.Join(n, ",")
 	}
-	if code, _ := send(t, "PUT", srv.URL+"/api/deals/stores", map[string]any{"stores": []string{"Steam", "GOG"}, "only": true}); code != 200 || only() != true {
-		t.Fatalf("on: %d %v", code, only())
+	if excluded() != "" {
+		t.Fatalf("default: %q", excluded())
 	}
-	send(t, "PUT", srv.URL+"/api/deals/stores", map[string]any{"stores": []string{"GOG", "Steam"}, "threshold": 20})
-	if only() != true {
-		t.Error("a missing only keeps the current one")
+	if code, _ := send(t, "PUT", srv.URL+"/api/deals/stores", map[string]any{"stores": []string{}, "excluded": []string{" Epic Game Store ", "Microsoft Store"}}); code != 200 || excluded() != "Epic Game Store,Microsoft Store" {
+		t.Fatalf("set: %d %q", code, excluded())
 	}
-	send(t, "PUT", srv.URL+"/api/deals/stores", map[string]any{"stores": []string{}})
-	if only() != false {
-		t.Error("an empty list means every shop")
+	send(t, "PUT", srv.URL+"/api/deals/stores", map[string]any{"stores": []string{"Steam"}, "threshold": 20})
+	if excluded() != "Epic Game Store,Microsoft Store" {
+		t.Error("a missing excluded keeps the current one")
 	}
-	if code, _ := send(t, "PUT", srv.URL+"/api/deals/stores", map[string]any{"stores": []string{"Steam"}, "only": false}); code != 200 || only() != false {
-		t.Errorf("off: %d %v", code, only())
+	if code, _ := send(t, "PUT", srv.URL+"/api/deals/stores", map[string]any{"stores": []string{"Steam"}, "excluded": []string{"<b>"}}); code != http.StatusBadRequest {
+		t.Errorf("markup: %d", code)
+	}
+	if code, _ := send(t, "PUT", srv.URL+"/api/deals/stores", map[string]any{"stores": []string{"Steam"}, "excluded": []string{}}); code != 200 || excluded() != "" {
+		t.Errorf("clear: %d %q", code, excluded())
 	}
 }

@@ -10,7 +10,7 @@ import { store, coverURL, posterURL, dealsList, dealsRefresh, dealsSetCountry, d
 import { openDrawer } from './drawer.js';
 import { openAdd } from './add.js';
 import { formatDate } from './format.js';
-import { DEAL_STATUSES, SORT_KEYS, COLUMNS, BADGE_LABEL, ALERT_LABEL, MIN_CUTS, MAX_PRICES, LOW_TYPES, ENDS_DAYS, ADDED_DAYS, emptyDealsFilter, dealsFilterCount, rowPasses, storesOf, dealsStateFromQuery, dealsStateToQuery, buildDeals, buildWishlist, hiddenGames, scopeOf, steamStoreURL, formatMoney, oldestCheck, safeLink, priceLine, lowLine, tagsOf, checkedLabel, altLine, moveStore, addStore, removeStore, parseThreshold, unusedShops, DEFAULT_THRESHOLD, MAX_STORES } from './deals.js';
+import { DEAL_STATUSES, SORT_KEYS, COLUMNS, BADGE_LABEL, ALERT_LABEL, MIN_CUTS, MAX_PRICES, LOW_TYPES, ENDS_DAYS, ADDED_DAYS, emptyDealsFilter, dealsFilterCount, rowPasses, storesOf, dealsStateFromQuery, dealsStateToQuery, buildDeals, buildWishlist, hiddenGames, scopeOf, steamStoreURL, formatMoney, oldestCheck, safeLink, priceLine, lowLine, tagsOf, checkedLabel, altLine, moveStore, addStore, removeStore, parseThreshold, unusedShops, storeChecklist, setExcluded, DEFAULT_THRESHOLD, MAX_STORES } from './deals.js';
 
 export function renderDeals(root) {
   let info = { configured: false, country: 'ES', matches: [], prices: [], refresh: { running: false } };
@@ -174,7 +174,8 @@ export function renderDeals(root) {
     closeSheet();
     let list = [...(info.stores?.stores || [])];
     let threshold = info.stores?.threshold ?? DEFAULT_THRESHOLD;
-    let only = !!info.stores?.only;
+    let excluded = [...(info.stores?.excluded || [])];
+    let listOpen = excluded.length > 0; // the checklist is long: folded until there is something to see in it
     let shops = [];
     const body = h('div.dl-stores-body');
     const err = h('p.hint.dl-stores-err', { role: 'alert' });
@@ -191,18 +192,24 @@ export function renderDeals(root) {
       const add = () => { const next = addStore(list, input.value); if (next === list && input.value.trim()) err.textContent = list.length >= MAX_STORES ? `At most ${MAX_STORES} stores.` : 'That store is already in the list.'; else err.textContent = ''; if (next !== list) input.value = ''; list = next; paint('add'); };
       const th = h('input', { type: 'number', min: 0, max: 100, step: 1, value: String(threshold), inputmode: 'numeric', 'aria-label': 'Percent cheaper before another store is shown',
         oninput: (e) => { const n = parseThreshold(e.target.value); if (n != null) threshold = n; } });
-      const onlyBox = h('input', { type: 'checkbox', 'data-fk': 'only', checked: (only && list.length) || null, disabled: !list.length || null,
-        onchange: (e) => { only = e.target.checked; paint('only'); } });
+      const items = storeChecklist(shops, excluded);
+      const counted = items.filter((i) => i.on).length;
+      const checklist = h('details.dl-store-pick', { open: listOpen || null, ontoggle: (e) => { listOpen = e.target.open; } },
+        h('summary', {}, h('b', {}, 'Stores to include'), ' ', h('span.hint', {}, items.length ? `${counted} of ${items.length}` : 'all')),
+        h('p.hint', {}, 'Untick the stores you never buy from (for example Epic Game Store or Microsoft Store): their prices, lows and alerts are left out. Every other store counts, also new ones.'),
+        items.length ? h('ul.dl-store-checks', {}, ...items.map((it) => h('li', {}, h('label', {},
+          h('input', { type: 'checkbox', checked: it.on || null, 'data-fk': `ex-${it.name}`,
+            onchange: (e) => { excluded = setExcluded(excluded, it.name, e.target.checked); paint(`ex-${it.name}`); } }),
+          h('span', {}, it.name)))))
+          : h('p.hint', {}, info.configured ? 'Loading the stores…' : 'The stores appear here once IsThereAnyDeal is set up.'));
       body.replaceChildren(
         h('b.dl-sheet-title', {}, 'Preferred stores'),
         h('p.hint', {}, 'The price shown is the one at the first store on this list that sells the game. Stores you do not list come after, cheapest first. Leave the list empty to always show the cheapest price. Changes apply when you press Refresh prices; price alerts follow the store you rank first.'),
         list.length ? h('ol.dl-stores-list', {}, ...rows) : h('p.hint', {}, 'No store ranked: the cheapest price is shown.'),
         h('div.dl-store-add', {}, input, h('button.dl-act', { type: 'button', onclick: add }, 'Add'),
           h('datalist', { id: 'dl-shops' }, unusedShops(shops, list).map((s) => h('option', { value: s })))),
-        h('label.dl-store-only', {}, h('span', {}, h('b', {}, 'Only these stores'), h('br'), h('span.hint', {}, list.length
-          ? 'Prices, lows and alerts come from the listed stores alone; offers anywhere else (Epic, Microsoft Store…) are left out.'
-          : 'Add a store first.')), onlyBox),
         h('label.dl-store-th', {}, h('span', {}, 'Also show a cheaper offer elsewhere when it is more than'), th, h('span', {}, '% cheaper')),
+        checklist,
         err,
         h('div.dl-acts', {}, h('button.dl-act.dl-save', { type: 'button', onclick: save }, 'Save'), h('button.dl-act.dl-close', { type: 'button', onclick: closeSheet }, 'Cancel')));
       if (focusKey) (body.querySelector(`[data-fk="${focusKey}"]:not(:disabled)`) || body.querySelector('[data-fk="add"]'))?.focus();
@@ -210,7 +217,7 @@ export function renderDeals(root) {
     async function save() {
       try {
         const refresh = info.refresh;
-        info = { ...(await dealsSetStores(list, threshold, only && list.length > 0)), refresh };
+        info = { ...(await dealsSetStores(list, threshold, excluded)), refresh };
         closeSheet();
         toast(list.length ? 'Preferred stores saved. Press Refresh prices to apply them.' : 'Preferred stores cleared. Press Refresh prices to apply.', 4000);
         draw();
@@ -419,7 +426,7 @@ export function renderDeals(root) {
     if (infoOpen && key !== infoKey) { // rebuilt only when it changes, so a focused button in it is not lost on a redraw
       infoKey = key;
       const text = wl ? 'Your Steam wishlist. Every game on it is listed here, also one in your library (for example owned on GOG), tagged In library. A game you take off your wishlist (for example by buying it on Steam) leaves; the wishlist is read when you press Refresh prices.'
-        : 'The price right now (at your preferred store when you set some, else the best price; with Only these stores, other stores are left out) and the historical low of the games you don’t own and haven’t played yet (those on your Steam wishlist are under Wishlist), from IsThereAnyDeal. A game at its historical low or its lowest price in 2 years gets an alert.';
+        : 'The price right now (at your preferred store when you set some, else the best price; stores you untick are left out) and the historical low of the games you don’t own and haven’t played yet (those on your Steam wishlist are under Wishlist), from IsThereAnyDeal. A game at its historical low or its lowest price in 2 years gets an alert.';
       infoPanel.replaceChildren(h('p.hint', {}, text),
         h('div.dl-panel-btns', {}, h('button.dl-tg', { type: 'button', onclick: openStores }, nStores ? `Preferred stores (${nStores})` : 'Preferred stores'),
           info.telegram ? h('button.dl-tg', { type: 'button', onclick: (e) => telegramTest(e.currentTarget) }, 'Send test message') : null));

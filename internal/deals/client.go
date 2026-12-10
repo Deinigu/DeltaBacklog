@@ -559,13 +559,13 @@ func (c *Client) Shops(ctx context.Context, country string) ([]string, error) {
 	return names, nil
 }
 
-// ErrNoListedShop: the owner uses only the listed stores, but ITAD knows none of them in this country.
-var ErrNoListedShop = errors.New("none of the listed stores is known to IsThereAnyDeal in this country")
+// ErrNoShopLeft: the owner left out every shop ITAD knows in this country.
+var ErrNoShopLeft = errors.New("every store is left out: tick at least one in Preferred stores")
 
-// scope adds ITAD's shops filter to q when ctx carries the listed stores (see Scoped): their ids, by name (case aside).
-// A listed name ITAD does not know is skipped; none known is ErrNoListedShop, never an unfiltered call.
+// scope adds ITAD's shops filter to q when ctx carries shops to leave out (see Scoped): the ids of every other shop ITAD
+// knows in the country, by name (case aside). A name ITAD does not know changes nothing; none left is ErrNoShopLeft.
 func (c *Client) scope(ctx context.Context, q url.Values, country string) error {
-	names := ScopedShops(ctx)
+	names := ExcludedShops(ctx)
 	if len(names) == 0 {
 		return nil
 	}
@@ -573,18 +573,18 @@ func (c *Client) scope(ctx context.Context, q url.Values, country string) error 
 	if err != nil {
 		return err
 	}
-	want := map[string]bool{}
+	out := map[string]bool{}
 	for _, n := range names {
-		want[strings.ToLower(n)] = true
+		out[strings.ToLower(n)] = true
 	}
 	var ids []string
 	for _, s := range list {
-		if want[strings.ToLower(s.Title)] {
+		if !out[strings.ToLower(s.Title)] {
 			ids = append(ids, strconv.Itoa(s.ID))
 		}
 	}
 	if len(ids) == 0 {
-		return ErrNoListedShop
+		return ErrNoShopLeft
 	}
 	q.Set("shops", strings.Join(ids, ","))
 	return nil

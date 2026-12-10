@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func TestClientAsksOnlyTheListedStores(t *testing.T) {
+func TestClientLeavesOutTheExcludedStores(t *testing.T) {
 	seen := map[string]string{} // path -> shops parameter
 	c := fakeITAD(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -45,7 +45,7 @@ func TestClientAsksOnlyTheListedStores(t *testing.T) {
 			t.Errorf("unscoped %s asked for shops %q", p, s)
 		}
 	}
-	ctx := Scoped(context.Background(), StorePrefs{Shops: []string{"steam", "GOG", "Not A Shop"}, Only: true})
+	ctx := Scoped(context.Background(), StorePrefs{Excluded: []string{"epic game store", "Microsoft Store", "Not A Shop"}})
 	if err := call(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -56,12 +56,12 @@ func TestClientAsksOnlyTheListedStores(t *testing.T) {
 	}
 	// None of the listed stores known: an error, never a call for every shop.
 	clear(seen)
-	ctx = Scoped(context.Background(), StorePrefs{Shops: []string{"Nowhere"}, Only: true})
-	if err := call(ctx); !errors.Is(err, ErrNoListedShop) || len(seen) != 0 {
+	ctx = Scoped(context.Background(), StorePrefs{Excluded: []string{"Steam", "GOG", "Epic Game Store", "Microsoft Store"}})
+	if err := call(ctx); !errors.Is(err, ErrNoShopLeft) || len(seen) != 0 {
 		t.Errorf("unknown stores: %v, calls %v", err, seen)
 	}
-	// A ranking without Only puts nothing in the context.
-	if ScopedShops(Scoped(context.Background(), StorePrefs{Shops: []string{"Steam"}})) != nil {
+	// A ranking alone puts nothing in the context.
+	if ExcludedShops(Scoped(context.Background(), StorePrefs{Shops: []string{"Steam"}})) != nil {
 		t.Error("a plain ranking must not limit the shops")
 	}
 }
@@ -73,7 +73,7 @@ type scopeSpy struct {
 }
 
 func (s *scopeSpy) note(ctx context.Context, what string) {
-	s.calls = append(s.calls, what+"="+strings.Join(ScopedShops(ctx), "+"))
+	s.calls = append(s.calls, what+"="+strings.Join(ExcludedShops(ctx), "+"))
 }
 
 func (s *scopeSpy) Overview(ctx context.Context, ids []string, country string) (map[string]Overview, error) {
@@ -91,19 +91,19 @@ func (s *scopeSpy) LowSince(ctx context.Context, id, country string, since time.
 	return s.shopSource.LowSince(ctx, id, country, since)
 }
 
-func TestOnlyListedStoresReachEveryPriceCall(t *testing.T) {
+func TestExcludedStoresReachEveryPriceCall(t *testing.T) {
 	d, h := alertDB(t)
 	spy := &scopeSpy{shopSource: &shopSource{histSource: h, offers: map[string][]Current{}}}
 	setPrice(h, "g1", cur(900, 1500, 40), 500) // on sale above its low: the two-year low is read
 	spy.offers["g1"] = []Current{saleAt("Steam", 900, 1500, 40)}
-	if err := SaveStorePrefs(d, StorePrefs{Shops: []string{"Steam", "GOG"}, Threshold: 15, Only: true}); err != nil {
+	if err := SaveStorePrefs(d, StorePrefs{Shops: []string{"Steam"}, Threshold: 15, Excluded: []string{"Epic Game Store", "Microsoft Store"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Check(context.Background(), d, spy, nil); err != nil {
 		t.Fatal(err)
 	}
 	got := strings.Join(spy.calls, " ")
-	for _, want := range []string{"overview=Steam+GOG", "offers=Steam+GOG", "history=Steam+GOG"} {
+	for _, want := range []string{"overview=Epic Game Store+Microsoft Store", "offers=Epic Game Store+Microsoft Store", "history=Epic Game Store+Microsoft Store"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %s in %s", want, got)
 		}
@@ -116,10 +116,10 @@ func TestOnlyListedStoresReachEveryPriceCall(t *testing.T) {
 	if err := RefreshOne(context.Background(), d, spy, 1); err != nil {
 		t.Fatal(err)
 	}
-	if last := spy.calls[len(spy.calls)-1]; last != "overview=Steam+GOG" {
+	if last := spy.calls[len(spy.calls)-1]; last != "overview=Epic Game Store+Microsoft Store" {
 		t.Errorf("RefreshOne: %s", last)
 	}
-	// Turning Only off: the calls ask every shop again.
+	// Ticking them again: the calls ask every shop.
 	spy.calls = nil
 	if err := SaveStorePrefs(d, StorePrefs{Shops: []string{"Steam", "GOG"}, Threshold: 15}); err != nil {
 		t.Fatal(err)
@@ -134,10 +134,16 @@ func TestOnlyListedStoresReachEveryPriceCall(t *testing.T) {
 	}
 }
 
-func TestStoreOnlySettingAndStaleLows(t *testing.T) {
+func TestExcludedSettingAndStaleLows(t *testing.T) {
 	d, h := alertDB(t)
-	if err := (StorePrefs{Only: true, Threshold: 15}).Validate(); err == nil {
-		t.Error("only with no store listed must be refused")
+	for name, p := range map[string]StorePrefs{
+		"markup": {Threshold: 15, Excluded: []string{"<b>"}},
+		"twice":  {Threshold: 15, Excluded: []string{"Epic Game Store", "EPIC GAME STORE"}},
+		"many":   {Threshold: 15, Excluded: make([]string, MaxExcluded+1)},
+	} {
+		if p.Validate() == nil {
+			t.Errorf("%s must be refused", name)
+		}
 	}
 	setPrice(h, "g1", cur(900, 1500, 40), 500)
 	if _, err := Refresh(context.Background(), d, h, Options{}); err != nil {
@@ -155,18 +161,18 @@ func TestStoreOnlySettingAndStaleLows(t *testing.T) {
 		p     StorePrefs
 		reset bool
 	}{
-		{StorePrefs{Shops: []string{"Steam"}, Threshold: 15}, false},                    // a ranking: every shop still counts
-		{StorePrefs{Shops: []string{"Steam", "GOG"}, Threshold: 15, Only: true}, true},  // only these now
-		{StorePrefs{Shops: []string{"GOG", "steam"}, Threshold: 30, Only: true}, false}, // same shops, other order
-		{StorePrefs{Shops: []string{"Steam"}, Threshold: 30, Only: true}, true},         // fewer shops
-		{StorePrefs{Threshold: 30}, true},                                               // every shop again
+		{StorePrefs{Shops: []string{"Steam"}, Threshold: 15}, false},                                                         // a ranking: every shop still counts
+		{StorePrefs{Threshold: 15, Excluded: []string{"Epic Game Store", "Microsoft Store"}}, true},                          // two left out
+		{StorePrefs{Shops: []string{"GOG"}, Threshold: 30, Excluded: []string{"microsoft store", "Epic Game Store"}}, false}, // same two
+		{StorePrefs{Threshold: 30, Excluded: []string{"Epic Game Store"}}, true},                                             // one back
+		{StorePrefs{Threshold: 30}, true}, // every shop again
 	}
 	for i, s := range steps {
 		d.Exec(`UPDATE deal_price SET low2y_price = 100, low2y_checked_at = '2026-01-01T00:00:00Z'`)
 		if err := SaveStorePrefs(d, s.p); err != nil {
 			t.Fatalf("step %d: %v", i, err)
 		}
-		if got := LoadStorePrefs(d); got.Only != s.p.Only || got.Threshold != s.p.Threshold {
+		if got := LoadStorePrefs(d); len(got.Excluded) != len(s.p.Excluded) || got.Threshold != s.p.Threshold {
 			t.Errorf("step %d: loaded %+v", i, got)
 		}
 		if reset := low2y() == 0; reset != s.reset {
