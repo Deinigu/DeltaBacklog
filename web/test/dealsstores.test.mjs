@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { altLine, moveStore, addStore, removeStore, parseThreshold, unusedShops, MAX_STORES } from '../static/js/deals.js';
+import { altLine, moveStore, addStore, removeStore, parseThreshold, unusedShops, storeChecklist, setExcluded, MAX_STORES } from '../static/js/deals.js';
 
 test('altLine names the cheaper offer at another shop', () => {
   assert.equal(altLine({ price: 1500, currency: 'EUR', alt_shop: 'Epic Game Store', alt_price: 999 }), '€9.99 at Epic Game Store');
@@ -45,4 +45,17 @@ test('the threshold is a whole number from 0 to 100', () => {
 test('the add box offers the shops not ranked yet', () => {
   assert.deepEqual(unusedShops(['GOG', 'Steam', 'Epic'], ['steam']), ['GOG', 'Epic']);
   assert.deepEqual(unusedShops(undefined, []), []);
+});
+
+test('store checklist: every shop ticked unless left out, a left-out shop ITAD dropped still listed', () => {
+  assert.deepEqual(storeChecklist(['Steam', 'Epic Game Store', 'GOG'], ['epic game store', 'Old Shop']), [
+    { name: 'Epic Game Store', on: false }, { name: 'GOG', on: true }, { name: 'Old Shop', on: false }, { name: 'Steam', on: true }]);
+  assert.deepEqual(storeChecklist(undefined, undefined), []);
+  assert.deepEqual(storeChecklist(['steam', 'Steam'], []), [{ name: 'steam', on: true }]);
+});
+
+test('setExcluded ticks and unticks, case aside', () => {
+  assert.deepEqual(setExcluded([], 'Epic Game Store', false), ['Epic Game Store']);
+  assert.deepEqual(setExcluded(['Epic Game Store', 'GOG'], 'epic game store', true), ['GOG']);
+  assert.deepEqual(setExcluded(['GOG'], 'GOG', false), ['GOG']);
 });

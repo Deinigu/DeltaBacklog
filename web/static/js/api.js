@@ -478,6 +478,6 @@ export const dealsWishUnmute = (appid) => request('DELETE', `api/deals/wishlist/
 export const dealsSetCountry = (country) => request('PUT', 'api/deals/country', { country });
 /** The preferred stores: {stores: [shop names, best first], threshold: percent}. Resolves that; the PUT resolves the dealsList() answer. */
 export const dealsStores = () => request('GET', 'api/deals/stores');
-export const dealsSetStores = (stores, threshold, only) => request('PUT', 'api/deals/stores', { stores, threshold, only });
+export const dealsSetStores = (stores, threshold, excluded) => request('PUT', 'api/deals/stores', { stores, threshold, excluded });
 /** The shop names IsThereAnyDeal lists for the country: {shops: [...]}. */
 export const dealsShops = () => request('GET', 'api/deals/shops');
