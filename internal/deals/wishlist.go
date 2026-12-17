@@ -211,7 +211,7 @@ type wishRow struct {
 func loadWishRows(d *sql.DB) ([]wishRow, error) {
 	rows, err := d.Query(`SELECT w.appid, coalesce(w.itad_id, ''), w.itad_slug, w.title, coalesce(w.added_at, ''), coalesce(w.matched_at, ''),
 		w.hidden_at IS NOT NULL, w.muted, w.last_alert_price, coalesce(w.last_alert_kind, ''), coalesce(w.last_alert_at, ''), w.seen, w.pending,
-		p.currency, p.cur_shop, p.cur_price, p.cur_regular, p.cur_cut, p.cur_url, p.cur_expiry, p.low_price, p.low_shop, p.low_at, p.low2y_price, p.alt_shop, p.alt_price, p.alt_url, p.fetched_at
+		p.currency, p.cur_shop, p.cur_price, p.cur_regular, p.cur_cut, p.cur_url, p.cur_expiry, p.low_price, p.low_shop, p.low_at, p.low2y_price, p.alt_shop, p.alt_price, p.alt_url, p.steam_price, p.steam_cut, p.fetched_at
 		FROM wish_item w LEFT JOIN wish_price p ON p.appid = w.appid ORDER BY w.appid`)
 	if err != nil {
 		return nil, err
@@ -224,7 +224,7 @@ func loadWishRows(d *sql.DB) ([]wishRow, error) {
 		var currency, fetched sql.NullString
 		var pd PriceData
 		if err := rows.Scan(&r.appid, &r.itadID, &r.slug, &r.title, &r.addedAt, &r.matched, &hidden, &muted, &r.lastP, &r.lastKind, &r.lastAt, &seen, &pending,
-			&currency, &pd.Shop, &pd.Price, &pd.Regular, &pd.Cut, &pd.URL, &pd.Expiry, &pd.LowPrice, &pd.LowShop, &pd.LowAt, &pd.Low2y, &pd.AltShop, &pd.AltPrice, &pd.AltURL, &fetched); err != nil {
+			&currency, &pd.Shop, &pd.Price, &pd.Regular, &pd.Cut, &pd.URL, &pd.Expiry, &pd.LowPrice, &pd.LowShop, &pd.LowAt, &pd.Low2y, &pd.AltShop, &pd.AltPrice, &pd.AltURL, &pd.SteamPrice, &pd.SteamCut, &fetched); err != nil {
 			return nil, err
 		}
 		r.hidden, r.muted, r.seen, r.pending = hidden == 1, muted == 1, seen == 1, pending == 1
@@ -588,6 +588,7 @@ func refreshWishlist(ctx context.Context, d *sql.DB, src Source, opt Options, en
 	if err != nil {
 		return stop(err)
 	}
+	all := append([]string(nil), ids...)
 	for len(ids) > 0 {
 		n := min(len(ids), MaxBatch)
 		batch := ids[:n]
@@ -609,6 +610,9 @@ func refreshWishlist(ctx context.Context, d *sql.DB, src Source, opt Options, en
 			}
 		}
 		progress()
+	}
+	if err := steamStep(ctx, d, src, wishSteam, all, country, byID, &rep); err != nil {
+		return stop(err)
 	}
 	if cut != nil {
 		if isStop(cut) {
@@ -733,7 +737,9 @@ func saveWishPrice(d *sql.DB, appid int64, itadID, country string, o Overview) (
 		ON CONFLICT(appid) DO UPDATE SET currency = excluded.currency, cur_shop = excluded.cur_shop, cur_price = excluded.cur_price,
 		cur_regular = excluded.cur_regular, cur_cut = excluded.cur_cut, cur_url = excluded.cur_url, cur_expiry = excluded.cur_expiry,
 		low_price = excluded.low_price, low_shop = excluded.low_shop, low_at = excluded.low_at, fetched_at = excluded.fetched_at,
-		alt_shop = excluded.alt_shop, alt_price = excluded.alt_price, alt_url = excluded.alt_url`,
+		alt_shop = excluded.alt_shop, alt_price = excluded.alt_price, alt_url = excluded.alt_url,
+		steam_price = CASE WHEN wish_price.currency = excluded.currency THEN wish_price.steam_price END,
+		steam_cut = CASE WHEN wish_price.currency = excluded.currency THEN wish_price.steam_cut END`,
 		appid, currency, shop, price, regular, cut, curURL, expiry, lowPrice, lowShop, lowAt, now(), itadID, country, altShop, altPrice, altURL)
 	if err != nil {
 		return false, err

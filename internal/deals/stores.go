@@ -262,6 +262,108 @@ func loadOffers(ctx context.Context, src Source, ids []string, country string, p
 	return out, nil
 }
 
+// SteamSource is the optional Steam price lookup (the real Client has it): Steam's current offer for many games in one
+// request, read at every refresh to show next to the price, whatever the ranking or the stores left out.
+type SteamSource interface {
+	SteamOffers(ctx context.Context, ids []string, country string) (map[string]Current, error)
+}
+
+// steamPrices is Steam's offers of a refresh. read holds the ids whose batch was answered (an id read but absent is not
+// sold on Steam); Err is set when a batch failed, and the games of that batch keep their stored Steam price.
+type steamPrices struct {
+	offers map[string]Current
+	read   map[string]bool
+	Err    error
+}
+
+// loadSteam reads Steam's offers of all ids, 200 games per request; nothing (no call) when the source cannot. It stops at
+// the first failed batch, keeping what the earlier ones read.
+func loadSteam(ctx context.Context, src Source, ids []string, country string) steamPrices {
+	ss, ok := src.(SteamSource)
+	if !ok || len(ids) == 0 {
+		return steamPrices{}
+	}
+	out := steamPrices{offers: map[string]Current{}, read: map[string]bool{}}
+	for rest := ids; len(rest) > 0; {
+		n := min(len(rest), MaxOffersBatch)
+		got, err := ss.SteamOffers(ctx, rest[:n], country)
+		if err != nil {
+			out.Err = err
+			return out
+		}
+		for _, id := range rest[:n] {
+			out.read[id] = true
+		}
+		for k, v := range got {
+			out.offers[k] = v
+		}
+		rest = rest[n:]
+	}
+	return out
+}
+
+// steamStep reads and saves Steam's prices of a refresh part. Steam's price is only a comparison, so a failure never
+// costs the run its other work: it is noted in rep.SteamNote and the column stays as it was. After a rate limit the
+// run makes no more Steam calls (the wishlist part skips its own). Only a timeout or a cancel is returned, to stop the run.
+func steamStep(ctx context.Context, d *sql.DB, src Source, t steamTable, ids []string, country string, byID map[string][]int64, rep *Report) error {
+	if rep.steamLimited {
+		return nil
+	}
+	steam := loadSteam(ctx, src, ids, country)
+	if err := saveSteam(d, t, steam, byID, country); err != nil {
+		return err // the database: a real failure
+	}
+	err := steam.Err
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	var rl *RateLimitError
+	rep.steamLimited = errors.As(err, &rl)
+	rep.SteamNote = err.Error()
+	return nil
+}
+
+// steamTable names where saveSteam writes: the price table, its key and the rule that the row still belongs to that
+// ITAD game (the owner may fix a match while a refresh runs).
+type steamTable struct{ table, key, matched string }
+
+var (
+	libSteam  = steamTable{"deal_price", "game_id", `EXISTS (SELECT 1 FROM deal_match WHERE game_id = ?1 AND itad_id = ?2)`}
+	wishSteam = steamTable{"wish_price", "appid", `EXISTS (SELECT 1 FROM wish_item WHERE appid = ?1 AND itad_id = ?2 AND hidden_at IS NULL)`}
+)
+
+// saveSteam writes Steam's price into the price rows already saved this run (never a new row). The price is kept only
+// in the row's currency; a row with neither a price nor a low takes Steam's currency. A game ITAD answered for but Steam
+// does not sell gets NULL; a game of a failed batch keeps what it had. Only database errors come back (the read error
+// is steam.Err).
+func saveSteam(d *sql.DB, t steamTable, steam steamPrices, byID map[string][]int64, country string) error {
+	for id, keys := range byID {
+		if !steam.read[id] {
+			continue
+		}
+		var price, cut any
+		currency := ""
+		if o, ok := steam.offers[id]; ok {
+			price, cut, currency = o.Price.Cents, o.Cut, o.Price.Currency
+		}
+		for _, k := range keys {
+			// SET reads the row as it was, so the CASEs all see the old currency.
+			if _, err := d.Exec(`UPDATE `+t.table+` SET
+				steam_price = CASE WHEN currency = ?5 OR (cur_price IS NULL AND low_price IS NULL) THEN ?3 END,
+				steam_cut = CASE WHEN currency = ?5 OR (cur_price IS NULL AND low_price IS NULL) THEN ?4 END,
+				currency = CASE WHEN ?5 != '' AND cur_price IS NULL AND low_price IS NULL THEN ?5 ELSE currency END
+				WHERE `+t.key+` = ?1 AND `+t.matched+`
+				AND coalesce((SELECT value FROM setting WHERE key = 'deals_country'), 'ES') = ?6`, k, id, price, cut, currency, country); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // withChoice puts the ranking's choice in an overview: Current becomes the chosen offer, Alt the hint. The all-time low
 // stays as ITAD gave it. A game with no offers keeps the overview as it is.
 func withChoice(o Overview, offers []Current, p StorePrefs) Overview {

@@ -10,7 +10,7 @@ import { store, coverURL, posterURL, dealsList, dealsRefresh, dealsSetCountry, d
 import { openDrawer } from './drawer.js';
 import { openAdd } from './add.js';
 import { formatDate } from './format.js';
-import { DEAL_STATUSES, SORT_KEYS, COLUMNS, BADGE_LABEL, ALERT_LABEL, MIN_CUTS, MAX_PRICES, LOW_TYPES, ENDS_DAYS, ADDED_DAYS, emptyDealsFilter, dealsFilterCount, rowPasses, storesOf, dealsStateFromQuery, dealsStateToQuery, buildDeals, buildWishlist, hiddenGames, scopeOf, steamStoreURL, formatMoney, oldestCheck, safeLink, priceLine, lowLine, tagsOf, checkedLabel, altLine, moveStore, addStore, removeStore, parseThreshold, unusedShops, storeChecklist, setExcluded, DEFAULT_THRESHOLD, MAX_STORES } from './deals.js';
+import { DEAL_STATUSES, SORT_KEYS, COLUMNS, BADGE_LABEL, ALERT_LABEL, MIN_CUTS, MAX_PRICES, LOW_TYPES, ENDS_DAYS, ADDED_DAYS, emptyDealsFilter, dealsFilterCount, rowPasses, storesOf, dealsStateFromQuery, dealsStateToQuery, buildDeals, buildWishlist, hiddenGames, scopeOf, steamStoreURL, formatMoney, oldestCheck, safeLink, priceLine, lowLine, tagsOf, checkedLabel, altLine, steamLine, shownAtSteam, moveStore, addStore, removeStore, parseThreshold, unusedShops, storeChecklist, setExcluded, DEFAULT_THRESHOLD, MAX_STORES } from './deals.js';
 
 export function renderDeals(root) {
   let info = { configured: false, country: 'ES', matches: [], prices: [], refresh: { running: false } };
@@ -150,7 +150,7 @@ export function renderDeals(root) {
       altLink ? h('a.dl-act', { href: altLink, target: '_blank', rel: 'noopener noreferrer', onclick: closeSheet }, newTab(`View at ${p.alt_shop}`)) : null,
       ...o.actions.map((a) => (a.href ? h('a.dl-act', { href: a.href, target: '_blank', rel: 'noopener noreferrer', onclick: closeSheet }, newTab(a.label.replace(/ ↗$/, ''))) : act(a.label, a.run))),
     ];
-    const lines = p ? [priceLine(p), altLine(p) ? `Cheaper: ${altLine(p)}` : null, lowLine(p) + (p.low_at && p.low_price != null ? `, ${formatDate(p.low_at)}` : ''),
+    const lines = p ? [priceLine(p), altLine(p) ? `Cheaper: ${altLine(p)}` : null, steamLine(p) || null, lowLine(p) + (p.low_at && p.low_price != null ? `, ${formatDate(p.low_at)}` : ''),
       p.price != null && p.expiry && formatDate(p.expiry) ? `Ends ${formatDate(p.expiry)}` : null] : [o.note];
     const dlg = h('dialog.dl-sheet', { 'aria-label': `${o.title}: actions` },
       h('div.dl-sheet-head', {}, imageCell(o.image, o.title),
@@ -244,6 +244,7 @@ export function renderDeals(root) {
     const tags = tagsOf(o.badge, o.alert, o.isNew, o.inLibrary);
     const ends = p && p.price != null && p.expiry && formatDate(p.expiry) ? formatDate(p.expiry) : '';
     const alt = p ? altLine(p) : '';
+    const steam = p ? steamLine(p) : '';
     const sub = p ? lowLine(p) + (ends ? ` · Ends ${ends}` : '') : o.note;
     const open = () => openSheet({ ...o, tags });
     const cls = 'li.dl-row' + (o.badge === 'low' ? '.is-low' : '') + (o.alert ? '.has-alert' : '') + (p ? '' : '.no-price');
@@ -253,10 +254,13 @@ export function renderDeals(root) {
         h('button.dl-open', { type: 'button', 'aria-haspopup': 'dialog', 'aria-label': o.aria, onclick: open }, h('span.dl-title', {}, o.title)),
         tags.length ? h('span.dl-tags', {}, tags.map((t) => h('span.dl-tag.' + t.cls, {}, t.text))) : null,
         h('span.dl-sub', {}, sub),
-        alt ? h('span.dl-altline', {}, alt) : null),
+        alt ? h('span.dl-altline', {}, alt) : null,
+        steam ? h('span.dl-steamline', {}, steam) : null),
       h('span.dl-cut', { role: 'cell' }, onSale ? h('span.dl-pct', {}, `-${p.cut}%`) : null),
       h('span.dl-price', { role: 'cell' }, p && p.price != null ? [h('b', {}, formatMoney(p.price, p.currency)), onSale && p.regular > p.price ? h('s', {}, formatMoney(p.regular, p.currency)) : null]
         : p ? h('span.dl-none', {}, 'Not sold') : null),
+      h('span.dl-steam' + (shownAtSteam(p) ? '.same' : ''), { role: 'cell', title: shownAtSteam(p) ? 'The price shown is Steam’s' : null },
+        p && p.steam_price != null ? [formatMoney(p.steam_price, p.currency), p.steam_cut > 0 ? h('small', {}, ` -${p.steam_cut}%`) : null] : p ? h('span.dl-none', {}, '—') : null),
       h('span.dl-low', { role: 'cell' }, p && p.low_price != null ? formatMoney(p.low_price, p.currency) : ''),
       h('span.dl-shop', { role: 'cell', title: alt ? `Cheaper: ${alt}` : null }, p && p.price != null ? p.shop || '' : ''),
       h('span.dl-ends', { role: 'cell' }, ends),

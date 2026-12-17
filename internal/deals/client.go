@@ -475,6 +475,29 @@ func (c *Client) LowSince(ctx context.Context, id, country string, since time.Ti
 // Offers is POST /games/prices/v3: every shop's current offer (its regular price when not on sale) for up to
 // MaxOffersBatch games, in one request.
 func (c *Client) Offers(ctx context.Context, ids []string, country string) (map[string][]Current, error) {
+	return c.offers(ctx, ids, country, "")
+}
+
+// SteamOffers is Offers for the Steam shop alone, whatever shops the owner left out (it is a comparison, not a deal).
+func (c *Client) SteamOffers(ctx context.Context, ids []string, country string) (map[string]Current, error) {
+	all, err := c.offers(ctx, ids, country, strconv.Itoa(steamShopID))
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]Current, len(all))
+	for id, list := range all {
+		for _, o := range list {
+			if strings.EqualFold(o.Shop, "Steam") {
+				out[id] = o
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// offers reads POST /games/prices/v3; shops "" means the owner's scope (see Scoped), else exactly those shop ids.
+func (c *Client) offers(ctx context.Context, ids []string, country, shops string) (map[string][]Current, error) {
 	if len(ids) == 0 {
 		return map[string][]Current{}, nil
 	}
@@ -493,7 +516,9 @@ func (c *Client) Offers(ctx context.Context, ids []string, country string) (map[
 		} `json:"deals"`
 	}
 	q := url.Values{"country": {country}, "vouchers": {"false"}}
-	if err := c.scope(ctx, q, country); err != nil {
+	if shops != "" {
+		q.Set("shops", shops)
+	} else if err := c.scope(ctx, q, country); err != nil {
 		return nil, err
 	}
 	if err := c.call(ctx, http.MethodPost, "/games/prices/v3", q, ids, &out); err != nil {
