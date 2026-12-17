@@ -476,8 +476,10 @@ func Refresh(ctx context.Context, d *sql.DB, src Source, opt Options) (Report, e
 	if err != nil {
 		return stop(err)
 	}
-	steam := loadSteam(ctx, src, ids, country) // Steam's price to compare: one batched call per 200 games, never fatal
-	if steam.Err != nil {
+	steam := loadSteam(ctx, src, ids, country) // Steam's price to compare: one batched call per 200 games
+	if isStop(steam.Err) {
+		return stop(steam.Err)
+	} else if steam.Err != nil {
 		rep.SteamNote = steam.Err.Error()
 	}
 	for len(ids) > 0 {
@@ -532,6 +534,10 @@ func RefreshOne(ctx context.Context, d *sql.DB, src Source, gameID int64) error 
 		return err
 	}
 	steam := loadSteam(ctx, src, []string{id}, country)
+	if isStop(steam.Err) {
+		return steam.Err
+	}
+	steam.Err = nil // after a match fix the stored Steam price may be the old game's: better none than a wrong one
 	res, err := src.Overview(ctx, []string{id}, country)
 	if err != nil {
 		return err
@@ -692,8 +698,8 @@ func savePrice(d *sql.DB, gameID int64, itadID, country string, o Overview) (boo
 		cur_regular = excluded.cur_regular, cur_cut = excluded.cur_cut, cur_url = excluded.cur_url, cur_expiry = excluded.cur_expiry,
 		low_price = excluded.low_price, low_shop = excluded.low_shop, low_at = excluded.low_at, fetched_at = excluded.fetched_at,
 		alt_shop = excluded.alt_shop, alt_price = excluded.alt_price, alt_url = excluded.alt_url,
-		steam_price = CASE WHEN ?20 THEN deal_price.steam_price ELSE excluded.steam_price END,
-		steam_cut = CASE WHEN ?20 THEN deal_price.steam_cut ELSE excluded.steam_cut END`,
+		steam_price = CASE WHEN ?20 AND deal_price.currency = excluded.currency THEN deal_price.steam_price ELSE excluded.steam_price END,
+		steam_cut = CASE WHEN ?20 AND deal_price.currency = excluded.currency THEN deal_price.steam_cut ELSE excluded.steam_cut END`,
 		gameID, currency, shop, price, regular, cut, curURL, expiry, lowPrice, lowShop, lowAt, now(), itadID, country, altShop, altPrice, altURL, steamPrice, steamCut, keepSteam)
 	if err != nil {
 		return false, err

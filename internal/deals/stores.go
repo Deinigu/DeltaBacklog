@@ -268,37 +268,45 @@ type SteamSource interface {
 	SteamOffers(ctx context.Context, ids []string, country string) (map[string]Current, error)
 }
 
-// steamPrices is Steam's offers of a refresh: Err is set when they could not be read (then the stored ones stay).
+// steamPrices is Steam's offers of a refresh. read holds the ids whose batch was answered (an id read but absent is not
+// sold on Steam); Err is set when a batch failed, and the games of that batch keep their stored Steam price.
 type steamPrices struct {
 	offers map[string]Current
+	read   map[string]bool
 	Err    error
 }
 
-// loadSteam reads Steam's offers of all ids, 200 games per request; nothing (no call) when the source cannot. A failure
-// (a rate limit, ITAD down) is kept in Err and never stops the refresh: Steam's price is only a comparison.
+// loadSteam reads Steam's offers of all ids, 200 games per request; nothing (no call) when the source cannot. It stops at
+// the first failed batch, keeping what the earlier ones read. The caller stops the refresh on a rate limit or a timeout
+// (isStop), like any other ITAD call; any other failure only leaves the Steam column as it was.
 func loadSteam(ctx context.Context, src Source, ids []string, country string) steamPrices {
 	ss, ok := src.(SteamSource)
 	if !ok || len(ids) == 0 {
 		return steamPrices{}
 	}
-	out := map[string]Current{}
+	out := steamPrices{offers: map[string]Current{}, read: map[string]bool{}}
 	for rest := ids; len(rest) > 0; {
 		n := min(len(rest), MaxOffersBatch)
 		got, err := ss.SteamOffers(ctx, rest[:n], country)
 		if err != nil {
-			return steamPrices{Err: err}
+			out.Err = err
+			return out
+		}
+		for _, id := range rest[:n] {
+			out.read[id] = true
 		}
 		for k, v := range got {
-			out[k] = v
+			out.offers[k] = v
 		}
 		rest = rest[n:]
 	}
-	return steamPrices{offers: out}
+	return out
 }
 
-// withSteam adds Steam's offer to an overview, only in the currency the row is stored in (see rowCurrency).
+// withSteam adds Steam's offer to an overview, only in the currency the row is stored in (see rowCurrency). A game whose
+// batch failed keeps its stored Steam price (KeepSteam).
 func withSteam(o Overview, steam steamPrices, id string) Overview {
-	if steam.Err != nil {
+	if steam.Err != nil && !steam.read[id] {
 		o.KeepSteam = true
 		return o
 	}

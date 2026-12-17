@@ -114,11 +114,14 @@ func TestWishlistHasTheSteamPrice(t *testing.T) {
 	}
 }
 
-// failingSteam is a source whose Steam call fails (a rate limit, say).
-type failingSteam struct{ *steamSource }
+// failingSteam is a source whose Steam call fails with err.
+type failingSteam struct {
+	*steamSource
+	err error
+}
 
 func (f *failingSteam) SteamOffers(context.Context, []string, string) (map[string]Current, error) {
-	return nil, &RateLimitError{}
+	return nil, f.err
 }
 
 func TestAFailedSteamCallKeepsTheOldSteamPriceAndPricesTheRest(t *testing.T) {
@@ -131,7 +134,8 @@ func TestAFailedSteamCallKeepsTheOldSteamPriceAndPricesTheRest(t *testing.T) {
 	}
 	cheaper := saleAt("GOG", 800, 1500, 46)
 	setPrice(h, "g1", &cheaper, 500)
-	rep, err := Refresh(context.Background(), d, &failingSteam{ok}, Options{})
+	down := &failingSteam{ok, errors.New("IsThereAnyDeal answered 502 Bad Gateway")}
+	rep, err := Refresh(context.Background(), d, down, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,8 +147,39 @@ func TestAFailedSteamCallKeepsTheOldSteamPriceAndPricesTheRest(t *testing.T) {
 	if rep.SteamNote == "" || !strings.Contains(rep.String(), "Steam prices not updated") {
 		t.Errorf("report %q", rep.String())
 	}
-	if err := RefreshOne(context.Background(), d, &failingSteam{ok}, 1); err != nil {
+	// After a match fix the old Steam price may be another game's: RefreshOne clears it rather than keep it.
+	if err := RefreshOne(context.Background(), d, down, 1); err != nil {
 		t.Errorf("RefreshOne must not fail on Steam: %v", err)
+	}
+	d.QueryRow(`SELECT steam_price FROM deal_price WHERE game_id = 1`).Scan(&steam)
+	if steam.Valid {
+		t.Errorf("RefreshOne kept %v", steam)
+	}
+	// A rate limit stops the run before any other ITAD call, as everywhere else.
+	before := len(h.overview)
+	rep, err = Refresh(context.Background(), d, &failingSteam{ok, &RateLimitError{}}, Options{})
+	if err != nil || rep.Stopped == "" || len(h.overview) != before {
+		t.Errorf("rate limit: %v, stopped %q, overview calls %d -> %d", err, rep.Stopped, before, len(h.overview))
+	}
+}
+
+func TestAKeptSteamPriceIsDroppedWhenTheCurrencyChanges(t *testing.T) {
+	d, h := alertDB(t)
+	ok := &steamSource{shopSource: &shopSource{histSource: h, offers: map[string][]Current{}}, steam: map[string]Current{"g1": saleAt("Steam", 1200, 1500, 20)}}
+	gog := saleAt("GOG", 900, 1500, 40)
+	setPrice(h, "g1", &gog, 500)
+	if _, err := Refresh(context.Background(), d, ok, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	h.prices["g1"] = Overview{Low: &Low{Shop: "GOG", Price: Money{500, "USD"}, At: "2024-01-01T00:00:00Z"}}
+	if _, err := Refresh(context.Background(), d, &failingSteam{ok, errors.New("502")}, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	var currency string
+	var steam sql.NullInt64
+	d.QueryRow(`SELECT currency, steam_price FROM deal_price WHERE game_id = 1`).Scan(&currency, &steam)
+	if currency != "USD" || steam.Valid {
+		t.Errorf("currency %s, steam %v: a EUR Steam price must not stay on a USD row", currency, steam)
 	}
 }
 
@@ -158,5 +193,16 @@ func TestSteamPriceOnlyInTheRowCurrency(t *testing.T) {
 	}
 	if o := withSteam(Overview{}, steamPrices{Err: errors.New("down")}, "a"); !o.KeepSteam || o.Steam != nil {
 		t.Errorf("failed read: %+v", o)
+	}
+	// A later batch failed: what the earlier batches read still counts, sold on Steam or not.
+	part := steamPrices{offers: map[string]Current{"a": {Shop: "Steam", Price: Money{999, "EUR"}}}, read: map[string]bool{"a": true, "b": true}, Err: errors.New("down")}
+	if o := withSteam(Overview{}, part, "a"); o.KeepSteam || o.Steam == nil || o.Steam.Price.Cents != 999 {
+		t.Errorf("read in an earlier batch: %+v", o)
+	}
+	if o := withSteam(Overview{}, part, "b"); o.KeepSteam || o.Steam != nil {
+		t.Errorf("read, not on Steam: %+v", o)
+	}
+	if o := withSteam(Overview{}, part, "c"); !o.KeepSteam {
+		t.Errorf("in the failed batch: %+v", o)
 	}
 }
