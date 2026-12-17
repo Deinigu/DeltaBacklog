@@ -262,6 +262,41 @@ func loadOffers(ctx context.Context, src Source, ids []string, country string, p
 	return out, nil
 }
 
+// SteamSource is the optional Steam price lookup (the real Client has it): Steam's current offer for many games in one
+// request, read at every refresh to show next to the price, whatever the ranking or the stores left out.
+type SteamSource interface {
+	SteamOffers(ctx context.Context, ids []string, country string) (map[string]Current, error)
+}
+
+// loadSteam reads Steam's offers of all ids, 200 games per request; nil (no call) when the source cannot.
+func loadSteam(ctx context.Context, src Source, ids []string, country string) (map[string]Current, error) {
+	ss, ok := src.(SteamSource)
+	if !ok || len(ids) == 0 {
+		return nil, nil
+	}
+	out := map[string]Current{}
+	for rest := ids; len(rest) > 0; {
+		n := min(len(rest), MaxOffersBatch)
+		got, err := ss.SteamOffers(ctx, rest[:n], country)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range got {
+			out[k] = v
+		}
+		rest = rest[n:]
+	}
+	return out, nil
+}
+
+// withSteam adds Steam's offer to an overview (kept only in the overview's currency).
+func withSteam(o Overview, steam map[string]Current, id string) Overview {
+	if s, ok := steam[id]; ok && (o.Current == nil || s.Price.Currency == o.Current.Price.Currency) {
+		o.Steam = &s
+	}
+	return o
+}
+
 // withChoice puts the ranking's choice in an overview: Current becomes the chosen offer, Alt the hint. The all-time low
 // stays as ITAD gave it. A game with no offers keeps the overview as it is.
 func withChoice(o Overview, offers []Current, p StorePrefs) Overview {

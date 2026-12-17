@@ -60,7 +60,7 @@ func TestRemoveExpansionsMigration(t *testing.T) {
 		}
 		return n
 	}
-	if v := count(`PRAGMA user_version`); v != 27 {
+	if v := count(`PRAGMA user_version`); v != 28 {
 		t.Fatalf("version %d", v)
 	}
 	if n := count(`SELECT count(*) FROM sqlite_master WHERE name LIKE '%expansion%'`); n != 0 {

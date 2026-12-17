@@ -1124,7 +1124,9 @@ button.up-open { cursor: pointer; border-radius: 8px; }
 .dl-price { grid-area: price; justify-self: end; display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
 .dl-price b { font-size: 16px; }
 .dl-price s, .dl-none { color: var(--muted); font-size: 13px; }
-.dl-low, .dl-shop, .dl-ends, .dl-added, .dl-more, .dl-headrow { display: none; }
+.dl-low, .dl-steam, .dl-shop, .dl-ends, .dl-added, .dl-more, .dl-headrow { display: none; }
+.dl-steamline { display: block; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-plain .dl-steamline { display: none; }
 .dl-plain .dl-cut, .dl-plain .dl-price { display: none; }
 
 .dl-sheet { border: 0; padding: 16px; border-radius: 16px 16px 0 0; background: var(--surface); color: var(--text); box-shadow: var(--shadow); width: 100%; max-width: 520px; margin: auto auto 0; }
@@ -1170,7 +1172,7 @@ button.up-open { cursor: pointer; border-radius: 8px; }
   .dl-row { grid-template-columns: 112px minmax(0, 1fr) 64px 104px 96px 44px; grid-template-areas: none; column-gap: 12px; }
   .dl-row > * { grid-area: auto; }
   .dl-img { width: 112px; }
-  .dl-shop, .dl-ends, .dl-added, .dl-h-shop, .dl-h-ends, .dl-h-added { display: none; }
+  .dl-steam, .dl-shop, .dl-ends, .dl-added, .dl-h-steam, .dl-h-shop, .dl-h-ends, .dl-h-added { display: none; }
   .dl-plain .dl-row, .dl-plain.dl-wish .dl-row { grid-template-columns: 112px minmax(0, 1fr) 44px; }
   .dl-row:not(.dl-headrow):hover { background: var(--surface-2); }
   .dl-low { display: block; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1187,19 +1189,34 @@ button.up-open { cursor: pointer; border-radius: 8px; }
   .dl-h[aria-sort="ascending"] button, .dl-h[aria-sort="descending"] button { color: var(--text); }
 }
 @container dl (min-width: 840px) {
-  .dl-row { grid-template-columns: 112px minmax(0, 1fr) 64px 104px 96px 130px 44px; }
+  .dl-row { grid-template-columns: 112px minmax(0, 1fr) 64px 104px 96px 96px 44px; }
+  .dl-plain .dl-row, .dl-plain.dl-wish .dl-row { grid-template-columns: 112px minmax(0, 1fr) 44px; }
+  .dl-steam { display: block; font-size: 14px; text-align: right; justify-self: end; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dl-steam small { color: var(--muted); font-size: 12px; }
+  .dl-steam.same { color: var(--muted); }
+  .dl-h-steam { display: block; text-align: right; justify-self: end; }
+  .dl-steamline, .dl-plain .dl-steam { display: none; }
+}
+@container dl (min-width: 980px) {
+  .dl-row { grid-template-columns: 112px minmax(0, 1fr) 64px 104px 96px 96px 130px 44px; }
   .dl-plain .dl-row, .dl-plain.dl-wish .dl-row { grid-template-columns: 112px minmax(0, 1fr) 44px; }
   .dl-shop { display: block; font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dl-h-shop { display: block; }
   .dl-plain .dl-shop { display: none; }
 }
-@container dl (min-width: 980px) {
-  .dl-row { grid-template-columns: 112px minmax(0, 1fr) 64px 104px 96px 130px 104px 44px; }
-  .dl-wish .dl-row { grid-template-columns: 112px minmax(0, 1fr) 64px 104px 96px 130px 104px 104px 44px; }
+@container dl (min-width: 1120px) {
+  .dl-row { grid-template-columns: 112px minmax(0, 1fr) 64px 104px 96px 96px 130px 104px 44px; }
   .dl-plain .dl-row, .dl-plain.dl-wish .dl-row { grid-template-columns: 112px minmax(0, 1fr) 44px; }
-  .dl-ends, .dl-added { display: block; font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dl-h-ends, .dl-h-added { display: block; }
-  .dl-plain .dl-ends, .dl-plain .dl-added { display: none; }
+  .dl-ends { display: block; font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dl-h-ends { display: block; }
+  .dl-plain .dl-ends { display: none; }
+}
+@container dl (min-width: 1260px) {
+  .dl-wish .dl-row { grid-template-columns: 112px minmax(0, 1fr) 64px 104px 96px 96px 130px 104px 104px 44px; }
+  .dl-plain .dl-row, .dl-plain.dl-wish .dl-row { grid-template-columns: 112px minmax(0, 1fr) 44px; }
+  .dl-added { display: block; font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dl-h-added { display: block; }
+  .dl-plain .dl-added { display: none; }
 }
 @media (min-width: 900px) { .dl-sheet { border-radius: 16px; margin: auto; } }
 

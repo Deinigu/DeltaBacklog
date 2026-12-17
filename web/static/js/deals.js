@@ -20,6 +20,7 @@ export const SORTS = [
 export const SORT_KEYS = [
   ...SORTS,
   { key: 'name', label: 'Name' },
+  { key: 'steam', label: 'Steam price' },
   { key: 'lowest', label: 'Lowest ever' },
   { key: 'shop', label: 'Shop' },
   { key: 'ends', label: 'Ends soonest' },
@@ -30,6 +31,7 @@ export const COLUMNS = [
   { key: 'name', label: 'Name' },
   { key: 'cut', label: 'Discount' },
   { key: 'price', label: 'Price' },
+  { key: 'steam', label: 'Steam' },
   { key: 'lowest', label: 'Lowest ever' },
   { key: 'shop', label: 'Shop' },
   { key: 'ends', label: 'Ends' },
@@ -112,6 +114,7 @@ export function rowSorter(key, dir, titleOf) {
     name: [titleOf, text],
     price: [(r) => r.p.price, num],
     lowest: [(r) => r.p.low_price, num],
+    steam: [(r) => r.p.steam_price, num],
     shop: [(r) => r.p.shop, text],
     ends: [(r) => (r.p.price != null && r.p.expiry && formatDate(r.p.expiry) ? r.p.expiry : null), when],
     added: [(r) => r.item?.added_at, (x, y) => when(y, x)],
@@ -388,6 +391,18 @@ export const DEFAULT_THRESHOLD = 15;
 export function altLine(p) {
   if (!p || p.alt_shop == null || p.alt_price == null || (p.price != null && p.alt_price >= p.price)) return '';
   return `${formatMoney(p.alt_price, p.currency)} at ${p.alt_shop}`;
+}
+
+/** True when the price shown is Steam's own (then a Steam column would only repeat it). */
+export const shownAtSteam = (p) => !!p && p.price != null && /^steam$/i.test(p.shop || '');
+
+/**
+ * "Steam €24.99 (-20%)": Steam's current price, to compare with the price shown at another shop (the server's steam_*);
+ * '' when Steam does not sell it or the price shown is already Steam's.
+ */
+export function steamLine(p) {
+  if (!p || p.steam_price == null || shownAtSteam(p)) return '';
+  return `Steam ${formatMoney(p.steam_price, p.currency)}${p.steam_cut > 0 ? ` (-${p.steam_cut}%)` : ''}`;
 }
 
 /** The ranking with the shop at index i moved up (delta -1) or down (+1); the same list at an edge. Never changes its input. */
