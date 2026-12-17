@@ -611,10 +611,8 @@ func refreshWishlist(ctx context.Context, d *sql.DB, src Source, opt Options, en
 		}
 		progress()
 	}
-	if err := saveSteam(d, wishSteam, loadSteam(ctx, src, all, country), byID); isStop(err) { // see Refresh
+	if err := steamStep(ctx, d, src, wishSteam, all, country, byID, &rep); err != nil {
 		return stop(err)
-	} else if err != nil {
-		rep.SteamNote = err.Error()
 	}
 	if cut != nil {
 		if isStop(cut) {

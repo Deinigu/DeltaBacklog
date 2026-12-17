@@ -352,6 +352,8 @@ type Report struct {
 	WishUnmatched int    // wishlist games ITAD does not know
 	WishNote      string // why the Steam wishlist could not be read (private, empty, Steam down); empty when fine
 	SteamNote     string // why Steam's prices (the comparison column) could not be read; the stored ones stay
+
+	steamLimited bool // Steam's call hit a rate limit: no more Steam calls this run
 }
 
 func (r Report) String() string {
@@ -499,12 +501,9 @@ func Refresh(ctx context.Context, d *sql.DB, src Source, opt Options) (Report, e
 		}
 		progress(done, total)
 	}
-	// Steam's price to compare, once the prices are saved: one batched call per 200 games. A rate limit stops the run
-	// here like any other; any other failure only leaves the Steam column as it was.
-	if err := saveSteam(d, libSteam, loadSteam(ctx, src, all, country), byID); isStop(err) {
+	// Steam's price to compare, once the prices are saved: one batched call per 200 games.
+	if err := steamStep(ctx, d, src, libSteam, all, country, byID, &rep); err != nil {
 		return stop(err)
-	} else if err != nil {
-		rep.SteamNote = err.Error()
 	}
 	if opt.Wishlist == nil {
 		return rep, nil
@@ -544,11 +543,14 @@ func RefreshOne(ctx context.Context, d *sql.DB, src Source, gameID int64) error 
 	}
 	// After a match fix the stored Steam price may be the old game's: when Steam cannot be read it is cleared, not kept.
 	byID := map[string][]int64{id: {gameID}}
-	if err := saveSteam(d, libSteam, loadSteam(ctx, src, []string{id}, country), byID); err != nil {
-		_, err = d.Exec(`UPDATE deal_price SET steam_price = NULL, steam_cut = NULL WHERE game_id = ?`, gameID)
+	steam := loadSteam(ctx, src, []string{id}, country)
+	if err := saveSteam(d, libSteam, steam, byID, country); err != nil {
 		return err
 	}
-	return nil
+	if steam.Err != nil {
+		_, err = d.Exec(`UPDATE deal_price SET steam_price = NULL, steam_cut = NULL WHERE game_id = ?`, gameID)
+	}
+	return err
 }
 
 // storedMatch reads a game's match as it is now. A game with no row (the owner reset it) counts as unmatched.

@@ -117,10 +117,12 @@ func TestWishlistHasTheSteamPrice(t *testing.T) {
 // failingSteam is a source whose Steam call fails with err.
 type failingSteam struct {
 	*steamSource
-	err error
+	err   error
+	calls int
 }
 
 func (f *failingSteam) SteamOffers(context.Context, []string, string) (map[string]Current, error) {
+	f.calls++
 	return nil, f.err
 }
 
@@ -134,7 +136,7 @@ func TestAFailedSteamCallKeepsTheOldSteamPriceAndPricesTheRest(t *testing.T) {
 	}
 	cheaper := saleAt("GOG", 800, 1500, 46)
 	setPrice(h, "g1", &cheaper, 500)
-	down := &failingSteam{ok, errors.New("IsThereAnyDeal answered 502 Bad Gateway")}
+	down := &failingSteam{steamSource: ok, err: errors.New("IsThereAnyDeal answered 502 Bad Gateway")}
 	rep, err := Refresh(context.Background(), d, down, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -155,13 +157,16 @@ func TestAFailedSteamCallKeepsTheOldSteamPriceAndPricesTheRest(t *testing.T) {
 	if steam.Valid {
 		t.Errorf("RefreshOne kept %v", steam)
 	}
-	// A rate limit on Steam comes after the prices are saved: they are kept, the run stops there (no wishlist, no lows).
+	// A rate limit on Steam costs nothing else: the library prices are saved, the wishlist is still priced, only the
+	// wishlist's own Steam call is skipped.
 	setPrice(h, "g1", &gog, 500)
-	wl := &fakeWish{entries: entries(10)}
-	rep, err = Refresh(context.Background(), d, &failingSteam{ok, &RateLimitError{}}, Options{Wishlist: wl})
+	h.byApp = map[int64]Game{10: {ID: "w10", Slug: "hollow-knight", Title: "Hollow Knight"}}
+	h.prices["w10"] = Overview{Current: cur(500, 1500, 66)}
+	limited := &failingSteam{steamSource: ok, err: &RateLimitError{}}
+	rep, err = Refresh(context.Background(), d, limited, Options{Wishlist: &fakeWish{entries: entries(10)}})
 	d.QueryRow(`SELECT cur_price FROM deal_price WHERE game_id = 1`).Scan(&price)
-	if err != nil || rep.Stopped == "" || price.Int64 != 900 || rep.WishGames != 0 {
-		t.Errorf("rate limit: %v, stopped %q, price %v, wishlist %d", err, rep.Stopped, price, rep.WishGames)
+	if err != nil || rep.Stopped != "" || price.Int64 != 900 || rep.WishPriced != 1 || rep.SteamNote == "" || limited.calls != 1 {
+		t.Errorf("rate limit: %v, stopped %q, price %v, wishlist priced %d, note %q, steam calls %d", err, rep.Stopped, price, rep.WishPriced, rep.SteamNote, limited.calls)
 	}
 }
 
@@ -174,7 +179,7 @@ func TestAKeptSteamPriceIsDroppedWhenTheCurrencyChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.prices["g1"] = Overview{Low: &Low{Shop: "GOG", Price: Money{500, "USD"}, At: "2024-01-01T00:00:00Z"}}
-	if _, err := Refresh(context.Background(), d, &failingSteam{ok, errors.New("502")}, Options{}); err != nil {
+	if _, err := Refresh(context.Background(), d, &failingSteam{steamSource: ok, err: errors.New("502")}, Options{}); err != nil {
 		t.Fatal(err)
 	}
 	var currency string
@@ -219,8 +224,13 @@ func TestOnlyTheFailedSteamBatchKeepsItsOldPrice(t *testing.T) {
 		}
 	}
 	part := steamPrices{offers: map[string]Current{"a": {Shop: "Steam", Price: Money{999, "EUR"}}}, read: map[string]bool{"a": true, "b": true}, Err: errors.New("down")}
-	if err := saveSteam(d, libSteam, part, map[string][]int64{"a": {1}, "b": {2}, "c": {3}}); err == nil {
-		t.Error("the read error must come back")
+	if err := saveSteam(d, libSteam, part, map[string][]int64{"a": {1}, "b": {2}, "c": {3}}, "ES"); err != nil {
+		t.Fatal(err)
+	}
+	// Prices read for another country (the owner switched mid-run) are not written.
+	other := steamPrices{offers: map[string]Current{"c": {Shop: "Steam", Price: Money{5, "EUR"}}}, read: map[string]bool{"c": true}}
+	if err := saveSteam(d, libSteam, other, map[string][]int64{"c": {3}}, "DE"); err != nil {
+		t.Fatal(err)
 	}
 	want := map[int]sql.NullInt64{1: {Int64: 999, Valid: true}, 2: {}, 3: {Int64: 3, Valid: true}}
 	for id, w := range want {
