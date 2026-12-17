@@ -476,12 +476,7 @@ func Refresh(ctx context.Context, d *sql.DB, src Source, opt Options) (Report, e
 	if err != nil {
 		return stop(err)
 	}
-	steam := loadSteam(ctx, src, ids, country) // Steam's price to compare: one batched call per 200 games
-	if isStop(steam.Err) {
-		return stop(steam.Err)
-	} else if steam.Err != nil {
-		rep.SteamNote = steam.Err.Error()
-	}
+	all := append([]string(nil), ids...)
 	for len(ids) > 0 {
 		n := min(len(ids), MaxBatch)
 		batch := ids[:n]
@@ -492,7 +487,7 @@ func Refresh(ctx context.Context, d *sql.DB, src Source, opt Options) (Report, e
 		}
 		for _, id := range batch {
 			for _, gid := range byID[id] {
-				ok, err := savePrice(d, gid, id, country, withSteam(withChoice(res[id], offers[id], prefs), steam, id))
+				ok, err := savePrice(d, gid, id, country, withChoice(res[id], offers[id], prefs))
 				if err != nil {
 					return rep, err
 				}
@@ -503,6 +498,13 @@ func Refresh(ctx context.Context, d *sql.DB, src Source, opt Options) (Report, e
 			}
 		}
 		progress(done, total)
+	}
+	// Steam's price to compare, once the prices are saved: one batched call per 200 games. A rate limit stops the run
+	// here like any other; any other failure only leaves the Steam column as it was.
+	if err := saveSteam(d, libSteam, loadSteam(ctx, src, all, country), byID); isStop(err) {
+		return stop(err)
+	} else if err != nil {
+		rep.SteamNote = err.Error()
 	}
 	if opt.Wishlist == nil {
 		return rep, nil
@@ -533,17 +535,20 @@ func RefreshOne(ctx context.Context, d *sql.DB, src Source, gameID int64) error 
 	if err != nil {
 		return err
 	}
-	steam := loadSteam(ctx, src, []string{id}, country)
-	if isStop(steam.Err) {
-		return steam.Err
-	}
-	steam.Err = nil // after a match fix the stored Steam price may be the old game's: better none than a wrong one
 	res, err := src.Overview(ctx, []string{id}, country)
 	if err != nil {
 		return err
 	}
-	_, err = savePrice(d, gameID, id, country, withSteam(withChoice(res[id], offers[id], prefs), steam, id))
-	return err
+	if _, err := savePrice(d, gameID, id, country, withChoice(res[id], offers[id], prefs)); err != nil {
+		return err
+	}
+	// After a match fix the stored Steam price may be the old game's: when Steam cannot be read it is cleared, not kept.
+	byID := map[string][]int64{id: {gameID}}
+	if err := saveSteam(d, libSteam, loadSteam(ctx, src, []string{id}, country), byID); err != nil {
+		_, err = d.Exec(`UPDATE deal_price SET steam_price = NULL, steam_cut = NULL WHERE game_id = ?`, gameID)
+		return err
+	}
+	return nil
 }
 
 // storedMatch reads a game's match as it is now. A game with no row (the owner reset it) counts as unmatched.
@@ -661,14 +666,6 @@ func priceArgs(o Overview) (currency, shop, price, regular, cut, curURL, expiry,
 	return
 }
 
-// steamArgs is Steam's offer for the steam_* columns (NULL when there is none) and whether to keep the stored ones.
-func steamArgs(o Overview) (price, cut any, keep bool) {
-	if s := o.Steam; s != nil {
-		price, cut = s.Price.Cents, s.Cut
-	}
-	return price, cut, o.KeepSteam
-}
-
 // altArgs: the column values of the hint offer (NULL without one).
 
 func altArgs(o Overview) (shop, price, altURL any) {
@@ -687,10 +684,8 @@ func altArgs(o Overview) (shop, price, altURL any) {
 func savePrice(d *sql.DB, gameID int64, itadID, country string, o Overview) (bool, error) {
 	currency, shop, price, regular, cut, curURL, expiry, lowPrice, lowShop, lowAt := priceArgs(o)
 	altShop, altPrice, altURL := altArgs(o)
-	steamPrice, steamCut, keepSteam := steamArgs(o)
 	res, err := d.Exec(`INSERT INTO deal_price(game_id, currency, cur_shop, cur_price, cur_regular, cur_cut, cur_url, cur_expiry,
-		low_price, low_shop, low_at, fetched_at, alt_shop, alt_price, alt_url, steam_price, steam_cut)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?15, ?16, ?17, ?18, ?19
+		low_price, low_shop, low_at, fetched_at, alt_shop, alt_price, alt_url) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?15, ?16, ?17
 		WHERE EXISTS (SELECT 1 FROM deal_match WHERE game_id = ?1 AND itad_id = ?13)
 		AND EXISTS (SELECT 1 FROM game g WHERE g.id = ?1 AND `+watchedSQL+`)
 		AND coalesce((SELECT value FROM setting WHERE key = 'deals_country'), 'ES') = ?14
@@ -698,9 +693,9 @@ func savePrice(d *sql.DB, gameID int64, itadID, country string, o Overview) (boo
 		cur_regular = excluded.cur_regular, cur_cut = excluded.cur_cut, cur_url = excluded.cur_url, cur_expiry = excluded.cur_expiry,
 		low_price = excluded.low_price, low_shop = excluded.low_shop, low_at = excluded.low_at, fetched_at = excluded.fetched_at,
 		alt_shop = excluded.alt_shop, alt_price = excluded.alt_price, alt_url = excluded.alt_url,
-		steam_price = CASE WHEN ?20 AND deal_price.currency = excluded.currency THEN deal_price.steam_price ELSE excluded.steam_price END,
-		steam_cut = CASE WHEN ?20 AND deal_price.currency = excluded.currency THEN deal_price.steam_cut ELSE excluded.steam_cut END`,
-		gameID, currency, shop, price, regular, cut, curURL, expiry, lowPrice, lowShop, lowAt, now(), itadID, country, altShop, altPrice, altURL, steamPrice, steamCut, keepSteam)
+		steam_price = CASE WHEN deal_price.currency = excluded.currency THEN deal_price.steam_price END,
+		steam_cut = CASE WHEN deal_price.currency = excluded.currency THEN deal_price.steam_cut END`,
+		gameID, currency, shop, price, regular, cut, curURL, expiry, lowPrice, lowShop, lowAt, now(), itadID, country, altShop, altPrice, altURL)
 	if err != nil {
 		return false, err
 	}

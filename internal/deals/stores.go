@@ -277,8 +277,7 @@ type steamPrices struct {
 }
 
 // loadSteam reads Steam's offers of all ids, 200 games per request; nothing (no call) when the source cannot. It stops at
-// the first failed batch, keeping what the earlier ones read. The caller stops the refresh on a rate limit or a timeout
-// (isStop), like any other ITAD call; any other failure only leaves the Steam column as it was.
+// the first failed batch, keeping what the earlier ones read.
 func loadSteam(ctx context.Context, src Source, ids []string, country string) steamPrices {
 	ss, ok := src.(SteamSource)
 	if !ok || len(ids) == 0 {
@@ -303,17 +302,40 @@ func loadSteam(ctx context.Context, src Source, ids []string, country string) st
 	return out
 }
 
-// withSteam adds Steam's offer to an overview, only in the currency the row is stored in (see rowCurrency). A game whose
-// batch failed keeps its stored Steam price (KeepSteam).
-func withSteam(o Overview, steam steamPrices, id string) Overview {
-	if steam.Err != nil && !steam.read[id] {
-		o.KeepSteam = true
-		return o
+// steamTable names where saveSteam writes: the price table, its key and the rule that the row still belongs to that
+// ITAD game (the owner may fix a match while a refresh runs).
+type steamTable struct{ table, key, matched string }
+
+var (
+	libSteam  = steamTable{"deal_price", "game_id", `EXISTS (SELECT 1 FROM deal_match WHERE game_id = ?1 AND itad_id = ?2)`}
+	wishSteam = steamTable{"wish_price", "appid", `EXISTS (SELECT 1 FROM wish_item WHERE appid = ?1 AND itad_id = ?2 AND hidden_at IS NULL)`}
+)
+
+// saveSteam writes Steam's price into the price rows already saved this run (never a new row). The price is kept only
+// in the row's currency; a row with neither a price nor a low takes Steam's currency. A game ITAD answered for but Steam
+// does not sell gets NULL; a game of a failed batch keeps what it had. It returns the read error (steam.Err), if any.
+func saveSteam(d *sql.DB, t steamTable, steam steamPrices, byID map[string][]int64) error {
+	for id, keys := range byID {
+		if !steam.read[id] {
+			continue
+		}
+		var price, cut any
+		currency := ""
+		if o, ok := steam.offers[id]; ok {
+			price, cut, currency = o.Price.Cents, o.Cut, o.Price.Currency
+		}
+		for _, k := range keys {
+			// SET reads the row as it was, so the CASEs all see the old currency.
+			if _, err := d.Exec(`UPDATE `+t.table+` SET
+				steam_price = CASE WHEN currency = ?5 OR (cur_price IS NULL AND low_price IS NULL) THEN ?3 END,
+				steam_cut = CASE WHEN currency = ?5 OR (cur_price IS NULL AND low_price IS NULL) THEN ?4 END,
+				currency = CASE WHEN ?5 != '' AND cur_price IS NULL AND low_price IS NULL THEN ?5 ELSE currency END
+				WHERE `+t.key+` = ?1 AND `+t.matched, k, id, price, cut, currency); err != nil {
+				return err
+			}
+		}
 	}
-	if s, ok := steam.offers[id]; ok && s.Price.Currency == rowCurrency(o) {
-		o.Steam = &s
-	}
-	return o
+	return steam.Err
 }
 
 // withChoice puts the ranking's choice in an overview: Current becomes the chosen offer, Alt the hint. The all-time low

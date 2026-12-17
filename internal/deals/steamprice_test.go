@@ -155,11 +155,13 @@ func TestAFailedSteamCallKeepsTheOldSteamPriceAndPricesTheRest(t *testing.T) {
 	if steam.Valid {
 		t.Errorf("RefreshOne kept %v", steam)
 	}
-	// A rate limit stops the run before any other ITAD call, as everywhere else.
-	before := len(h.overview)
-	rep, err = Refresh(context.Background(), d, &failingSteam{ok, &RateLimitError{}}, Options{})
-	if err != nil || rep.Stopped == "" || len(h.overview) != before {
-		t.Errorf("rate limit: %v, stopped %q, overview calls %d -> %d", err, rep.Stopped, before, len(h.overview))
+	// A rate limit on Steam comes after the prices are saved: they are kept, the run stops there (no wishlist, no lows).
+	setPrice(h, "g1", &gog, 500)
+	wl := &fakeWish{entries: entries(10)}
+	rep, err = Refresh(context.Background(), d, &failingSteam{ok, &RateLimitError{}}, Options{Wishlist: wl})
+	d.QueryRow(`SELECT cur_price FROM deal_price WHERE game_id = 1`).Scan(&price)
+	if err != nil || rep.Stopped == "" || price.Int64 != 900 || rep.WishGames != 0 {
+		t.Errorf("rate limit: %v, stopped %q, price %v, wishlist %d", err, rep.Stopped, price, rep.WishGames)
 	}
 }
 
@@ -184,25 +186,48 @@ func TestAKeptSteamPriceIsDroppedWhenTheCurrencyChanges(t *testing.T) {
 }
 
 func TestSteamPriceOnlyInTheRowCurrency(t *testing.T) {
-	usd := steamPrices{offers: map[string]Current{"a": {Shop: "Steam", Price: Money{1999, "USD"}}}}
-	if o := withSteam(Overview{}, usd, "a"); o.Steam != nil {
-		t.Error("no current, no low: the row is in EUR, a USD Steam price is left out")
+	d, h := alertDB(t)
+	src := &steamSource{shopSource: &shopSource{histSource: h, offers: map[string][]Current{}}, steam: map[string]Current{
+		"g1": {Shop: "Steam", Price: Money{1999, "USD"}, Cut: 10}, // no other price, no low: the row takes USD
+		"g2": {Shop: "Steam", Price: Money{1999, "USD"}},          // the row is in EUR: left out
+	}}
+	h.prices["g1"] = Overview{}
+	setPrice(h, "g2", cur(700, 1000, 30), 500)
+	if _, err := Refresh(context.Background(), d, src, Options{}); err != nil {
+		t.Fatal(err)
 	}
-	if o := withSteam(Overview{Low: &Low{Price: Money{500, "USD"}}}, usd, "a"); o.Steam == nil {
-		t.Error("the low is in USD: the Steam price fits")
+	row := func(id int) (currency string, steam sql.NullInt64) {
+		d.QueryRow(`SELECT currency, steam_price FROM deal_price WHERE game_id = ?`, id).Scan(&currency, &steam)
+		return
 	}
-	if o := withSteam(Overview{}, steamPrices{Err: errors.New("down")}, "a"); !o.KeepSteam || o.Steam != nil {
-		t.Errorf("failed read: %+v", o)
+	if c, p := row(1); c != "USD" || p.Int64 != 1999 {
+		t.Errorf("g1: %s %v", c, p)
 	}
-	// A later batch failed: what the earlier batches read still counts, sold on Steam or not.
+	if c, p := row(2); c != "EUR" || p.Valid {
+		t.Errorf("g2: %s %v", c, p)
+	}
+}
+
+func TestOnlyTheFailedSteamBatchKeepsItsOldPrice(t *testing.T) {
+	d, _ := alertDB(t)
+	for _, q := range []string{
+		`INSERT INTO deal_match(game_id, itad_id, itad_title, itad_slug, source) VALUES (1, 'a', 'A', '', 'title'), (2, 'b', 'B', '', 'title'), (3, 'c', 'C', '', 'title')`,
+		`INSERT INTO deal_price(game_id, currency, cur_price, fetched_at, steam_price) VALUES (1, 'EUR', 100, 'x', 1), (2, 'EUR', 100, 'x', 2), (3, 'EUR', 100, 'x', 3)`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
 	part := steamPrices{offers: map[string]Current{"a": {Shop: "Steam", Price: Money{999, "EUR"}}}, read: map[string]bool{"a": true, "b": true}, Err: errors.New("down")}
-	if o := withSteam(Overview{}, part, "a"); o.KeepSteam || o.Steam == nil || o.Steam.Price.Cents != 999 {
-		t.Errorf("read in an earlier batch: %+v", o)
+	if err := saveSteam(d, libSteam, part, map[string][]int64{"a": {1}, "b": {2}, "c": {3}}); err == nil {
+		t.Error("the read error must come back")
 	}
-	if o := withSteam(Overview{}, part, "b"); o.KeepSteam || o.Steam != nil {
-		t.Errorf("read, not on Steam: %+v", o)
-	}
-	if o := withSteam(Overview{}, part, "c"); !o.KeepSteam {
-		t.Errorf("in the failed batch: %+v", o)
+	want := map[int]sql.NullInt64{1: {Int64: 999, Valid: true}, 2: {}, 3: {Int64: 3, Valid: true}}
+	for id, w := range want {
+		var p sql.NullInt64
+		d.QueryRow(`SELECT steam_price FROM deal_price WHERE game_id = ?`, id).Scan(&p)
+		if p != w {
+			t.Errorf("game %d: %v, want %v", id, p, w)
+		}
 	}
 }

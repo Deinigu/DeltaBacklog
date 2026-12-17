@@ -69,10 +69,6 @@ type Overview struct {
 	Current *Current
 	Low     *Low
 	Alt     *Current // a clearly cheaper offer at a shop the owner ranks lower (see Choose); nil without a ranking
-	Steam   *Current // Steam's own offer, to compare (see SteamSource); nil when Steam does not sell it or was not read
-	// KeepSteam: Steam's prices could not be read this time, so the stored ones stay (Steam is only a comparison and
-	// never fails a refresh).
-	KeepSteam bool
 }
 
 // Source is what the refresh needs from ITAD (the real Client, or a fake in tests).
