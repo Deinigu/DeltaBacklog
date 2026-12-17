@@ -268,30 +268,41 @@ type SteamSource interface {
 	SteamOffers(ctx context.Context, ids []string, country string) (map[string]Current, error)
 }
 
-// loadSteam reads Steam's offers of all ids, 200 games per request; nil (no call) when the source cannot.
-func loadSteam(ctx context.Context, src Source, ids []string, country string) (map[string]Current, error) {
+// steamPrices is Steam's offers of a refresh: Err is set when they could not be read (then the stored ones stay).
+type steamPrices struct {
+	offers map[string]Current
+	Err    error
+}
+
+// loadSteam reads Steam's offers of all ids, 200 games per request; nothing (no call) when the source cannot. A failure
+// (a rate limit, ITAD down) is kept in Err and never stops the refresh: Steam's price is only a comparison.
+func loadSteam(ctx context.Context, src Source, ids []string, country string) steamPrices {
 	ss, ok := src.(SteamSource)
 	if !ok || len(ids) == 0 {
-		return nil, nil
+		return steamPrices{}
 	}
 	out := map[string]Current{}
 	for rest := ids; len(rest) > 0; {
 		n := min(len(rest), MaxOffersBatch)
 		got, err := ss.SteamOffers(ctx, rest[:n], country)
 		if err != nil {
-			return nil, err
+			return steamPrices{Err: err}
 		}
 		for k, v := range got {
 			out[k] = v
 		}
 		rest = rest[n:]
 	}
-	return out, nil
+	return steamPrices{offers: out}
 }
 
-// withSteam adds Steam's offer to an overview (kept only in the overview's currency).
-func withSteam(o Overview, steam map[string]Current, id string) Overview {
-	if s, ok := steam[id]; ok && (o.Current == nil || s.Price.Currency == o.Current.Price.Currency) {
+// withSteam adds Steam's offer to an overview, only in the currency the row is stored in (see rowCurrency).
+func withSteam(o Overview, steam steamPrices, id string) Overview {
+	if steam.Err != nil {
+		o.KeepSteam = true
+		return o
+	}
+	if s, ok := steam.offers[id]; ok && s.Price.Currency == rowCurrency(o) {
 		o.Steam = &s
 	}
 	return o

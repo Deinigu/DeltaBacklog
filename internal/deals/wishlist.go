@@ -588,9 +588,9 @@ func refreshWishlist(ctx context.Context, d *sql.DB, src Source, opt Options, en
 	if err != nil {
 		return stop(err)
 	}
-	steam, err := loadSteam(ctx, src, ids, country) // Steam's price to compare: one batched call per 200 games
-	if err != nil {
-		return stop(err)
+	steam := loadSteam(ctx, src, ids, country) // Steam's price to compare: one batched call per 200 games, never fatal
+	if steam.Err != nil {
+		rep.SteamNote = steam.Err.Error()
 	}
 	for len(ids) > 0 {
 		n := min(len(ids), MaxBatch)
@@ -730,7 +730,7 @@ func matchWishBulk(ctx context.Context, d *sql.DB, bulk BulkSource, todo []wishR
 func saveWishPrice(d *sql.DB, appid int64, itadID, country string, o Overview) (bool, error) {
 	currency, shop, price, regular, cut, curURL, expiry, lowPrice, lowShop, lowAt := priceArgs(o)
 	altShop, altPrice, altURL := altArgs(o)
-	steamPrice, steamCut := steamArgs(o)
+	steamPrice, steamCut, keepSteam := steamArgs(o)
 	res, err := d.Exec(`INSERT INTO wish_price(appid, currency, cur_shop, cur_price, cur_regular, cur_cut, cur_url, cur_expiry,
 		low_price, low_shop, low_at, fetched_at, alt_shop, alt_price, alt_url, steam_price, steam_cut)
 		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?15, ?16, ?17, ?18, ?19
@@ -740,8 +740,9 @@ func saveWishPrice(d *sql.DB, appid int64, itadID, country string, o Overview) (
 		cur_regular = excluded.cur_regular, cur_cut = excluded.cur_cut, cur_url = excluded.cur_url, cur_expiry = excluded.cur_expiry,
 		low_price = excluded.low_price, low_shop = excluded.low_shop, low_at = excluded.low_at, fetched_at = excluded.fetched_at,
 		alt_shop = excluded.alt_shop, alt_price = excluded.alt_price, alt_url = excluded.alt_url,
-		steam_price = excluded.steam_price, steam_cut = excluded.steam_cut`,
-		appid, currency, shop, price, regular, cut, curURL, expiry, lowPrice, lowShop, lowAt, now(), itadID, country, altShop, altPrice, altURL, steamPrice, steamCut)
+		steam_price = CASE WHEN ?20 THEN wish_price.steam_price ELSE excluded.steam_price END,
+		steam_cut = CASE WHEN ?20 THEN wish_price.steam_cut ELSE excluded.steam_cut END`,
+		appid, currency, shop, price, regular, cut, curURL, expiry, lowPrice, lowShop, lowAt, now(), itadID, country, altShop, altPrice, altURL, steamPrice, steamCut, keepSteam)
 	if err != nil {
 		return false, err
 	}

@@ -351,6 +351,7 @@ type Report struct {
 	WishPriced    int    // wishlist games whose prices were read
 	WishUnmatched int    // wishlist games ITAD does not know
 	WishNote      string // why the Steam wishlist could not be read (private, empty, Steam down); empty when fine
+	SteamNote     string // why Steam's prices (the comparison column) could not be read; the stored ones stay
 }
 
 func (r Report) String() string {
@@ -361,7 +362,11 @@ func (r Report) String() string {
 	if r.Stopped != "" {
 		s += ". Stopped: " + r.Stopped
 	}
-	return s + "." + r.wishString()
+	s += "." + r.wishString()
+	if r.SteamNote != "" {
+		s += " Steam prices not updated: " + r.SteamNote
+	}
+	return s
 }
 
 func plural(n int, one, many string) string {
@@ -471,9 +476,9 @@ func Refresh(ctx context.Context, d *sql.DB, src Source, opt Options) (Report, e
 	if err != nil {
 		return stop(err)
 	}
-	steam, err := loadSteam(ctx, src, ids, country) // Steam's price to compare: one batched call per 200 games
-	if err != nil {
-		return stop(err)
+	steam := loadSteam(ctx, src, ids, country) // Steam's price to compare: one batched call per 200 games, never fatal
+	if steam.Err != nil {
+		rep.SteamNote = steam.Err.Error()
 	}
 	for len(ids) > 0 {
 		n := min(len(ids), MaxBatch)
@@ -526,10 +531,7 @@ func RefreshOne(ctx context.Context, d *sql.DB, src Source, gameID int64) error 
 	if err != nil {
 		return err
 	}
-	steam, err := loadSteam(ctx, src, []string{id}, country)
-	if err != nil {
-		return err
-	}
+	steam := loadSteam(ctx, src, []string{id}, country)
 	res, err := src.Overview(ctx, []string{id}, country)
 	if err != nil {
 		return err
@@ -624,11 +626,22 @@ func saveAutoMatch(d *sql.DB, gameID int64, f found) error {
 }
 
 // priceArgs turns an ITAD overview into the column values of a price row (shared by deal_price and wish_price).
+// rowCurrency is the currency a price row is stored in: the current price's, else the low's, else EUR.
+func rowCurrency(o Overview) string {
+	switch {
+	case o.Current != nil:
+		return o.Current.Price.Currency
+	case o.Low != nil:
+		return o.Low.Price.Currency
+	}
+	return "EUR"
+}
+
 func priceArgs(o Overview) (currency, shop, price, regular, cut, curURL, expiry, lowPrice, lowShop, lowAt any) {
 	cur := o.Current
-	currency = "EUR"
+	currency = rowCurrency(o)
 	if cur != nil {
-		currency, shop, price, regular, cut = cur.Price.Currency, cur.Shop, cur.Price.Cents, cur.Regular.Cents, cur.Cut
+		shop, price, regular, cut = cur.Shop, cur.Price.Cents, cur.Regular.Cents, cur.Cut
 		if cur.URL != "" {
 			curURL = cur.URL
 		}
@@ -638,21 +651,19 @@ func priceArgs(o Overview) (currency, shop, price, regular, cut, curURL, expiry,
 	}
 	if o.Low != nil {
 		lowPrice, lowShop, lowAt = o.Low.Price.Cents, o.Low.Shop, o.Low.At
-		if cur == nil {
-			currency = o.Low.Price.Currency
-		}
 	}
 	return
 }
 
-// altArgs: the column values of the hint offer (NULL without one).
-// steamArgs is Steam's offer for the steam_* columns (NULL when there is none).
-func steamArgs(o Overview) (price, cut any) {
+// steamArgs is Steam's offer for the steam_* columns (NULL when there is none) and whether to keep the stored ones.
+func steamArgs(o Overview) (price, cut any, keep bool) {
 	if s := o.Steam; s != nil {
 		price, cut = s.Price.Cents, s.Cut
 	}
-	return
+	return price, cut, o.KeepSteam
 }
+
+// altArgs: the column values of the hint offer (NULL without one).
 
 func altArgs(o Overview) (shop, price, altURL any) {
 	if a := o.Alt; a != nil {
@@ -670,7 +681,7 @@ func altArgs(o Overview) (shop, price, altURL any) {
 func savePrice(d *sql.DB, gameID int64, itadID, country string, o Overview) (bool, error) {
 	currency, shop, price, regular, cut, curURL, expiry, lowPrice, lowShop, lowAt := priceArgs(o)
 	altShop, altPrice, altURL := altArgs(o)
-	steamPrice, steamCut := steamArgs(o)
+	steamPrice, steamCut, keepSteam := steamArgs(o)
 	res, err := d.Exec(`INSERT INTO deal_price(game_id, currency, cur_shop, cur_price, cur_regular, cur_cut, cur_url, cur_expiry,
 		low_price, low_shop, low_at, fetched_at, alt_shop, alt_price, alt_url, steam_price, steam_cut)
 		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?15, ?16, ?17, ?18, ?19
@@ -681,8 +692,9 @@ func savePrice(d *sql.DB, gameID int64, itadID, country string, o Overview) (boo
 		cur_regular = excluded.cur_regular, cur_cut = excluded.cur_cut, cur_url = excluded.cur_url, cur_expiry = excluded.cur_expiry,
 		low_price = excluded.low_price, low_shop = excluded.low_shop, low_at = excluded.low_at, fetched_at = excluded.fetched_at,
 		alt_shop = excluded.alt_shop, alt_price = excluded.alt_price, alt_url = excluded.alt_url,
-		steam_price = excluded.steam_price, steam_cut = excluded.steam_cut`,
-		gameID, currency, shop, price, regular, cut, curURL, expiry, lowPrice, lowShop, lowAt, now(), itadID, country, altShop, altPrice, altURL, steamPrice, steamCut)
+		steam_price = CASE WHEN ?20 THEN deal_price.steam_price ELSE excluded.steam_price END,
+		steam_cut = CASE WHEN ?20 THEN deal_price.steam_cut ELSE excluded.steam_cut END`,
+		gameID, currency, shop, price, regular, cut, curURL, expiry, lowPrice, lowShop, lowAt, now(), itadID, country, altShop, altPrice, altURL, steamPrice, steamCut, keepSteam)
 	if err != nil {
 		return false, err
 	}

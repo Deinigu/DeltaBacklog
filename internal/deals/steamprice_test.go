@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -109,5 +111,52 @@ func TestWishlistHasTheSteamPrice(t *testing.T) {
 	d.QueryRow(`SELECT steam_price FROM wish_price WHERE appid = 10`).Scan(&p)
 	if p.Int64 != 1499 {
 		t.Errorf("wishlist steam price %v", p)
+	}
+}
+
+// failingSteam is a source whose Steam call fails (a rate limit, say).
+type failingSteam struct{ *steamSource }
+
+func (f *failingSteam) SteamOffers(context.Context, []string, string) (map[string]Current, error) {
+	return nil, &RateLimitError{}
+}
+
+func TestAFailedSteamCallKeepsTheOldSteamPriceAndPricesTheRest(t *testing.T) {
+	d, h := alertDB(t)
+	ok := &steamSource{shopSource: &shopSource{histSource: h, offers: map[string][]Current{}}, steam: map[string]Current{"g1": saleAt("Steam", 1200, 1500, 20)}}
+	gog := saleAt("GOG", 900, 1500, 40)
+	setPrice(h, "g1", &gog, 500)
+	if _, err := Refresh(context.Background(), d, ok, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	cheaper := saleAt("GOG", 800, 1500, 46)
+	setPrice(h, "g1", &cheaper, 500)
+	rep, err := Refresh(context.Background(), d, &failingSteam{ok}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var price, steam sql.NullInt64
+	d.QueryRow(`SELECT cur_price, steam_price FROM deal_price WHERE game_id = 1`).Scan(&price, &steam)
+	if price.Int64 != 800 || steam.Int64 != 1200 {
+		t.Errorf("price %v (want 800, refreshed), steam %v (want 1200, kept)", price, steam)
+	}
+	if rep.SteamNote == "" || !strings.Contains(rep.String(), "Steam prices not updated") {
+		t.Errorf("report %q", rep.String())
+	}
+	if err := RefreshOne(context.Background(), d, &failingSteam{ok}, 1); err != nil {
+		t.Errorf("RefreshOne must not fail on Steam: %v", err)
+	}
+}
+
+func TestSteamPriceOnlyInTheRowCurrency(t *testing.T) {
+	usd := steamPrices{offers: map[string]Current{"a": {Shop: "Steam", Price: Money{1999, "USD"}}}}
+	if o := withSteam(Overview{}, usd, "a"); o.Steam != nil {
+		t.Error("no current, no low: the row is in EUR, a USD Steam price is left out")
+	}
+	if o := withSteam(Overview{Low: &Low{Price: Money{500, "USD"}}}, usd, "a"); o.Steam == nil {
+		t.Error("the low is in USD: the Steam price fits")
+	}
+	if o := withSteam(Overview{}, steamPrices{Err: errors.New("down")}, "a"); !o.KeepSteam || o.Steam != nil {
+		t.Errorf("failed read: %+v", o)
 	}
 }
